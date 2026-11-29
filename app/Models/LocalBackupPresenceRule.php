@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\LocalBackupPresenceUtcDateTime;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -39,7 +40,7 @@ class LocalBackupPresenceRule extends BaseModel
             'max_entries' => 'integer',
             'max_matches' => 'integer',
             'max_scan_millis' => 'integer',
-            'activated_at_utc' => 'datetime',
+            'activated_at_utc' => LocalBackupPresenceUtcDateTime::class,
         ];
     }
 

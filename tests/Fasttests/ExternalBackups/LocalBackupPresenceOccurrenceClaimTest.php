@@ -285,21 +285,51 @@ test('scheduler keeps both repeated fall-back local minutes distinct in UTC and 
 });
 
 test('claim rejects the shifted spring-forward hour and accepts an actual matching local minute', function () {
-    config(['app.timezone' => 'Europe/Rome']);
-    $this->task->update(['task_cron' => '30 2 * * *']);
-    $this->rule->activated_at_utc = '2026-03-27 00:00:00';
-    $this->rule->save();
+    $previousTimezone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Dublin');
+    try {
+        config(['app.timezone' => 'Europe/Rome']);
+        $this->task->update(['task_cron' => '30 2 * * *']);
+        $this->rule->activated_at_utc = '2026-03-27 00:00:00';
+        $this->rule->deadline_seconds = 180;
+        $this->rule->save();
 
-    $shifted = CarbonImmutable::parse('2026-03-29 01:30:00', 'UTC');
-    expect($shifted->setTimezone('Europe/Rome')->format('H:i P'))->toBe('03:30 +02:00');
-    expect(fn () => $this->service->claim($this->rule->id, $shifted))->toThrow(DomainException::class);
-    expect($this->rule->runs()->count())->toBe(0);
+        $shifted = CarbonImmutable::parse('2026-03-29 01:30:00', 'UTC');
+        expect($shifted->setTimezone('Europe/Rome')->format('H:i P'))->toBe('03:30 +02:00');
+        expect(fn () => $this->service->claim($this->rule->id, $shifted))->toThrow(DomainException::class);
+        expect($this->rule->runs()->count())->toBe(0);
 
-    // A real 03:30 schedule must not be suppressed by the spring transition.
-    $this->task->update(['task_cron' => '30 3 * * *']);
-    $run = $this->service->claim($this->rule->id, $shifted);
-    expect($run->getRawOriginal('scheduled_at_utc'))->toBe('2026-03-29 01:30:00');
-    expect($this->rule->runs()->count())->toBe(1);
+        // A real 03:30 schedule must not be suppressed by the spring transition.
+        $this->task->update(['task_cron' => '30 3 * * *']);
+        $this->rule->activated_at_utc = '2026-03-29 01:29:00';
+        $this->rule->save();
+        $rule = $this->rule->fresh();
+        expect($rule->getRawOriginal('activated_at_utc'))->toBe('2026-03-29 01:29:00');
+        expect($rule->activated_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:29:00 +00:00');
+
+        $run = $this->service->claim($rule->id, $shifted);
+        expect($run->getRawOriginal('scheduled_at_utc'))->toBe('2026-03-29 01:30:00');
+        expect($run->getRawOriginal('deadline_at_utc'))->toBe('2026-03-29 01:33:00');
+        expect($run->scheduled_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:30:00 +00:00');
+        expect($run->deadline_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:33:00 +00:00');
+        expect($run->first_observed_at_utc)->toBeNull();
+        expect($run->last_observed_at_utc)->toBeNull();
+        expect($this->service->claim($rule->id, $shifted)->id)->toBe($run->id);
+        expect($rule->runs()->count())->toBe(1);
+
+        $state = app(LocalBackupPresenceRunState::class);
+        $evidence = ['status' => 'absent', 'reason' => 'no_matching_file', 'filename' => null];
+        $state->record($rule->id, $run->id, $shifted->addSeconds(30), $evidence);
+        $observed = $state->record($rule->id, $run->id, $shifted->addMinutes(2), $evidence);
+        expect($observed->getRawOriginal('first_observed_at_utc'))->toBe('2026-03-29 01:30:30');
+        expect($observed->getRawOriginal('last_observed_at_utc'))->toBe('2026-03-29 01:32:00');
+        expect($observed->first_observed_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:30:30 +00:00');
+        expect($observed->last_observed_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:32:00 +00:00');
+        expect($state->expire($rule->id, $run->id, $shifted->addMinutes(3))->status)->toBe('absent');
+        expect($rule->runs()->count())->toBe(1);
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
 });
 
 test('bounded catchup never invents a spring occurrence and recovers both real autumn minutes', function () {
