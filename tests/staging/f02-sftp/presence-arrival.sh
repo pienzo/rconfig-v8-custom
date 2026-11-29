@@ -6,12 +6,14 @@ test "$(id -u)" = 0
 uid="$1"
 gid="$2"
 mode="${3:-complete}"
-[[ "$mode" = complete || "$mode" = abort || "$mode" = rewrite || "$mode" = rewrite-again || "$mode" = live ]]
+[[ "$mode" = complete || "$mode" = abort || "$mode" = rewrite || "$mode" = rewrite-again || "$mode" = live || "$mode" = eligibility ]]
 [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]]
 test "$uid" -ge 1000
 test "$gid" -ge 1000
 test "$(stat -c '%u:%g:%a' /sandbox/incoming)" = "$uid:$gid:700"
-for d in device-1 device-2; do
+devices=(device-1 device-2)
+if test "$mode" = eligibility; then devices+=(device-3 device-4 device-5); fi
+for d in "${devices[@]}"; do
     test "$(stat -c '%u:%g:%a' "/sandbox/incoming/$d")" = "$uid:$gid:700"
     if test "$mode" != rewrite && test "$mode" != rewrite-again; then
         test -z "$(ls -A "/sandbox/incoming/$d")"
@@ -66,6 +68,29 @@ for attempt in $(seq 1 15); do
 done
 test "$ready" = 1
 printf 'synthetic presence fixture\n' > /sandbox/keys/payload
+if test "$mode" = eligibility; then
+    printf '12345678' > /sandbox/keys/eligible
+    : > /sandbox/keys/empty
+    printf '1234567' > /sandbox/keys/short
+    cp /sandbox/keys/eligible /sandbox/keys/stale
+    cp /sandbox/keys/eligible /sandbox/keys/future
+    touch -m -d @946684800 /sandbox/keys/stale
+    touch -m -d @1893456000 /sandbox/keys/future
+    printf '%s\n' \
+        'put /sandbox/keys/eligible /incoming/device-1/backup_final.cfg' \
+        'put /sandbox/keys/empty /incoming/device-2/backup_final.cfg' \
+        'put /sandbox/keys/short /incoming/device-3/backup_final.cfg' \
+        'put -p /sandbox/keys/stale /incoming/device-4/backup_final.cfg' \
+        'put -p /sandbox/keys/future /incoming/device-5/backup_final.cfg' | sftp_batch
+    sources=(eligible empty short stale future)
+    for i in 1 2 3 4 5; do
+        cmp "/sandbox/keys/${sources[i-1]}" "/sandbox/incoming/device-$i/backup_final.cfg"
+    done
+    test "$(stat -c %Y /sandbox/incoming/device-4/backup_final.cfg)" = 946684800
+    test "$(stat -c %Y /sandbox/incoming/device-5/backup_final.cfg)" = 1893456000
+    printf '%s\n' 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_UPLOAD_OK (SYNTHETIC_ONLY)'
+    exit 0
+fi
 if test "$mode" = rewrite || test "$mode" = rewrite-again; then
     cmp /sandbox/keys/payload /sandbox/incoming/device-2/backup_upload.part
     if test "$mode" = rewrite-again; then

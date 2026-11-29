@@ -271,20 +271,21 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
 $sftpDeadline = $mode === '15';
 $sftpLive = $mode === '16';
+$sftpEligibility = $mode === '17';
 $sftpRewrite = $mode === '14' || $sftpDeadline || $sftpLive;
-$sftp = $mode === '12' || $sftpAbort || $sftpRewrite;
+$sftp = $mode === '12' || $sftpAbort || $sftpRewrite || $sftpEligibility;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
 $load = $mode === '1' || $mixedLoad;
 $crash = $mode === '2';
 $transactionCrash = in_array($mode, ['3', '4', '5'], true);
-$count = $load ? 100 : ($crash || $transactionCrash ? 1 : 2);
+$count = $load ? 100 : ($crash || $transactionCrash ? 1 : ($sftpEligibility ? 5 : 2));
 
 $failClosed = static function (Throwable $exception): never {
     $message = $exception->getMessage();
@@ -374,6 +375,8 @@ try {
             'relative_directory' => 'device-' . $index,
             'pattern_mode' => 'glob',
             'filename_pattern' => 'backup_*.cfg',
+            'minimum_bytes' => $sftpEligibility ? 8 : 1,
+            'maximum_age_seconds' => $sftpEligibility ? 600 : null,
             'quiet_seconds' => ! $load && ! $crash && ! $transactionCrash && $index === 1 ? 2 : null,
             'deadline_seconds' => $crash || $transactionCrash ? 300 : ($load || $index === 1 ? 180 : 60),
         ]);
@@ -383,6 +386,8 @@ try {
     }
     $bytes = $sftpAbort ? 'syntheti' : "synthetic presence fixture\n";
     $files = [];
+    $eligibilityBytes = [1 => '12345678', 2 => '', 3 => '1234567', 4 => '12345678', 5 => '12345678'];
+    $eligibilityTimes = [];
     // A disposable loopback SSH server writes into ordinary mapped directories.
     $sftpProcess = static function (string $fixtureMode) use ($fixture, $root): Process {
         $options = $fixtureMode === 'live' ? ['--cidfile', $fixture . '/live.cid'] : [];
@@ -412,7 +417,18 @@ try {
         echo $marker . "\n";
     };
     if ($sftp) {
-        if ($sftpLive) {
+        if ($sftpEligibility) {
+            $writeSftp('eligibility', 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_UPLOAD_OK (SYNTHETIC_ONLY)');
+            foreach ($eligibilityBytes as $index => $expected) {
+                $file = $folders[$index] . '/backup_final.cfg';
+                presenceCheck(file_get_contents($file) === $expected, 'exact eligibility bytes');
+                $eligibilityTimes[$index] = filemtime($file);
+                presenceCheck(is_int($eligibilityTimes[$index]), 'actual SFTP mtime');
+            }
+            presenceCheck($eligibilityTimes[4] === 946684800 && $eligibilityTimes[5] === 1893456000
+                && $eligibilityTimes[5] > time()
+                && time() - $eligibilityTimes[1] >= 0 && time() - $eligibilityTimes[1] < 60, 'preserved stale and future mtime');
+        } elseif ($sftpLive) {
             $liveWriter = $sftpProcess('live');
             $liveWriter->start();
             $awaitLiveMarker($liveWriter, 'F02_LOCAL_PRESENCE_SFTP_OPEN_READY_OK (SYNTHETIC_ONLY)');
@@ -422,12 +438,14 @@ try {
                 : 'F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)';
             $writeSftp($sftpAbort ? 'abort' : 'complete', $uploadMarker);
         }
-        presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
-            && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
-            && ! file_exists($folders[1] . '/backup_upload.part')
-            && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact SFTP arrivals and partial isolation');
+        if (! $sftpEligibility) {
+            presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
+                && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
+                && ! file_exists($folders[1] . '/backup_upload.part')
+                && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact SFTP arrivals and partial isolation');
+        }
     }
-    foreach ($load ? $folders : [1 => $folders[1]] as $index => $folder) {
+    foreach ($load || $sftpEligibility ? $folders : [1 => $folders[1]] as $index => $folder) {
         $files[$index] = $folder . '/backup_final.cfg';
         if (! $sftp) {
             presenceCheck(file_put_contents($files[$index], $bytes) === strlen($bytes), 'synthetic file');
@@ -631,6 +649,39 @@ try {
                 echo "F02_MANUAL_LOAD_BOUNDED_BATCHES_OK (SYNTHETIC_ONLY)\n";
                 echo "F02_MANUAL_LOAD_TERMINAL_REPLAY_OK (SYNTHETIC_ONLY)\n";
             }
+        } elseif ($sftpEligibility) {
+            $negativeIds = array_map(static fn ($run): int => (int) $run->id, array_slice($runs, 1));
+            $ineligible = static fn (): int => LocalBackupPresenceRun::whereIn('id', $negativeIds)->where('reason', 'no_eligible_file')->where('status', 'pending')->count();
+            $await(static fn (): bool => $runs[1]->fresh()->reason === 'stability_wait'
+                && $ineligible() === 4 && $queue->size('LocalBackupPresence') === 0, 'actual SFTP eligibility initial observations');
+            foreach ($runs as $index => $run) {
+                $observed = $run->fresh();
+                presenceCheck($observed->status === 'pending' && $observed->criteria_snapshot['minimum_bytes'] === 8
+                    && $observed->criteria_snapshot['maximum_age_seconds'] === 600
+                    && $observed->getRawOriginal('last_observed_at_utc') !== null
+                    && ($index === 1 ? $observed->matched_filename === 'backup_final.cfg' : $observed->matched_filename === null), 'exact initial size/freshness evidence');
+            }
+            echo "F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_PENDING_OK (SYNTHETIC_ONLY)\n";
+            $deadline = CarbonImmutable::parse($runs[2]->getRawOriginal('deadline_at_utc'), 'UTC');
+            $await(static fn (): bool => CarbonImmutable::now('UTC')->greaterThanOrEqualTo($deadline->addSecond()), 'real eligibility deadline', 70);
+            $dispatch->run($app);
+            $await(static fn (): bool => $runs[1]->fresh()->status === 'present'
+                && LocalBackupPresenceRun::whereIn('id', $negativeIds)->where('status', 'absent')->count() === 4
+                && $queue->size('LocalBackupPresence') === 0, 'actual eligibility terminal outcomes');
+            $terminal = [];
+            foreach ($runs as $index => $run) {
+                $final = $run->fresh();
+                presenceCheck($final->reason === ($index === 1 ? 'stable_matching_file_observed' : 'no_eligible_file')
+                    && $final->matched_filename === ($index === 1 ? 'backup_final.cfg' : null)
+                    && $final->stability_baseline === null && $final->directory_identity === null, 'exact terminal size/freshness evidence');
+                $terminal[$index] = $final->getRawOriginal();
+            }
+            $dispatch->run($app);
+            presenceCheck($queue->size('LocalBackupPresence') === 0, 'eligibility replay queue empty');
+            foreach ($runs as $index => $run) {
+                presenceCheck($run->fresh()->getRawOriginal() === $terminal[$index], 'eligibility terminal replay unchanged');
+            }
+            echo "F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_OUTCOMES_OK (METADATA_ONLY)\n";
         } else {
             $await(static fn (): bool => $runs[1]->fresh()->reason === 'stability_wait'
                 && $runs[2]->fresh()->reason === 'no_matching_file'
@@ -767,11 +818,19 @@ try {
         presenceCheck(Queue::connection('redis')->size($nativeQueue) === 0, 'no native work');
     }
     presenceCheck([ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count(), DB::table('custom_backup_notification_deliveries')->count()] === $before, 'no receipt or notification');
-    foreach ($files as $file) {
+    foreach ($files as $index => $file) {
+        if ($sftpEligibility) {
+            clearstatcache(true, $file);
+            presenceCheck(file_get_contents($file) === $eligibilityBytes[$index]
+                && filemtime($file) === $eligibilityTimes[$index], 'SFTP eligibility content and mtime unchanged');
+            continue;
+        }
         $expectedBytes = $sftpDeadline ? $bytes . "updated\nagain\n" : ($sftpRewrite ? $bytes . "updated\n" : $bytes);
         presenceCheck(file_get_contents($file) === $expectedBytes, 'no matching file mutation');
     }
-    if ($sftp) {
+    if ($sftpEligibility) {
+        echo "F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_INTEGRITY_OK (METADATA_ONLY)\n";
+    } elseif ($sftp) {
         presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'nonmatching SFTP file unchanged');
         if ($sftpDeadline) {
