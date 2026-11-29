@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-29 — SFTP rewrite accepted; stability deadline candidate (STEPS 335.L–N)
+
+- #320 exact head `b81fb026cfcbdaf51bdffd1e7889ac0fda7f3ead` accepted 6/6 across runs 46308875863/46308875828; merged `328e294e6d6d3a679d58e54d2fd49636935d185a`, identical tree `99d8b21c8a04b2a604c2ed6279cfe1016d43a3a3`; #319 closed. Job 141490451723: actual rewrite 20:59:04 UTC, persisted baseline reset 21:00:03, stable third observation 21:01:03. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. No independent review, VM or runtime changes.
+- #321 candidate adds two discrete SFTP rewrites and real final-minute pending observation, natural expiry ABSENT/stability_deadline_elapsed vs no_matching_file, preservation of actual file and observation timestamps, no receipt/notifications, replay and cleanup. Not continuous open-session coverage or transfer completion proof. Exact-head CI required. FTP/FTPS, empty/stale protocol cases, distinct uploader identities and independent review remain open; main unchanged; no deployment or release approval.
+
 ## 2026-11-29 — Interrupted SFTP acceptance and rewrite candidate (STEPS 335.G–I)
 
 - #318 corrected head `136c59292b946f8e6aeb18b1250665a2085c2a93` passed 6/6 jobs (runs 46303804942/46303804960), merged `ff9fd87f63c66288b31e1408f5dd36eb465cb9a8`, identical tree `6230e6806592a2d88db03d5235d6cf1c18e373f7`. #317 closed; #196/#272 updated. Actual SFTP write acknowledged then client killed before CLOSE, retained prefix and reconnect, stable matching .cfg PRESENT metadata only, .part ABSENT; no receipt/notifications, unchanged replay. Job 141474491361 emitted all markers, 2137 PHP/10295 assertions/8 skipped; Vitest 451/451. Initial Pint-only failure fixed exactly. No independent review.
