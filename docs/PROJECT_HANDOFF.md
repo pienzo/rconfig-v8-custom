@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-29 — Interrupted SFTP acceptance and rewrite candidate (STEPS 335.G–I)
+
+- #318 corrected head `136c59292b946f8e6aeb18b1250665a2085c2a93` passed 6/6 jobs (runs 46303804942/46303804960), merged `ff9fd87f63c66288b31e1408f5dd36eb465cb9a8`, identical tree `6230e6806592a2d88db03d5235d6cf1c18e373f7`. #317 closed; #196/#272 updated. Actual SFTP write acknowledged then client killed before CLOSE, retained prefix and reconnect, stable matching .cfg PRESENT metadata only, .part ABSENT; no receipt/notifications, unchanged replay. Job 141474491361 emitted all markers, 2137 PHP/10295 assertions/8 skipped; Vitest 451/451. Initial Pint-only failure fixed exactly. No independent review.
+- #319 candidate: actual SFTP rewrite between first and second observations, persisted baseline reset and third stable observation. Two separate sessions; not a single active upload spanning scans or proof of transfer completion. Fresh CI required. No runtime or VM change, no release authorization; empty/stale protocol cases, continuous mutation until deadline, FTP/FTPS and independent uploader identities remain open. `main` unchanged.
+
 ## 2026-11-29 — Scheduled display and real SFTP Local Presence accepted (STEPS 333.E–335.A)
 
 - #314 exact head `a843d5731e2254b1914f1d1e22fb85b18eb7bbbc` accepted 14/14 after Pint-only correction; merged `980b4dfc4282b7ce1f7223e597ea3159afa9949d`, identical tree `e6478066c248452171f917db5e521d481d59a724`; #313 closed. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. Explicit next-run offset and correct weekday presentation, no per-rule forecast or scheduler changes.
