@@ -271,9 +271,10 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12'], true)) {
     exit(2);
 }
+$sftp = $mode === '12';
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
 $load = $mode === '1' || $mixedLoad;
@@ -377,9 +378,30 @@ try {
     }
     $bytes = "synthetic presence fixture\n";
     $files = [];
+    if ($sftp) {
+        // Only this test mode: a disposable loopback SSH server receives
+        // actual SFTP writes directly in the ordinary mapped directories.
+        $writer = new Process([
+            'docker', 'run', '--rm', '--network', 'none',
+            '--mount', 'type=bind,src=' . $fixture . ',dst=/sandbox/incoming',
+            '--mount', 'type=bind,src=' . $root . '/tests/staging/f02-sftp/presence-arrival.sh,dst=/probe.sh,readonly',
+            '--env', 'F02_PRESENCE_DISPOSABLE=1',
+            '--entrypoint', '/bin/bash', 'rconfig-f02-sftp-ci', '/probe.sh',
+            (string) fileowner($fixture), (string) filegroup($fixture),
+        ], $root, null, null, 60);
+        $writer->run();
+        presenceCheck($writer->isSuccessful() && in_array('F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)', explode("\n", trim($writer->getOutput())), true), 'actual SFTP transfer and rename');
+        presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
+            && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
+            && ! file_exists($folders[1] . '/backup_upload.part')
+            && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact SFTP arrivals and partial isolation');
+        echo "F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)\n";
+    }
     foreach ($load ? $folders : [1 => $folders[1]] as $index => $folder) {
         $files[$index] = $folder . '/backup_final.cfg';
-        presenceCheck(file_put_contents($files[$index], $bytes) === strlen($bytes), 'synthetic file');
+        if (! $sftp) {
+            presenceCheck(file_put_contents($files[$index], $bytes) === strlen($bytes), 'synthetic file');
+        }
         if ($load) {
             foreach (range(1, 24) as $noise) {
                 presenceCheck(file_put_contents($folder . '/noise-' . $noise . '.txt', $bytes) === strlen($bytes), 'nonmatching synthetic file');
@@ -656,6 +678,11 @@ try {
     foreach ($files as $file) {
         presenceCheck(file_get_contents($file) === $bytes, 'no matching file mutation');
     }
+    if ($sftp) {
+        presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
+            && ! file_exists($folders[2] . '/backup_final.cfg'), 'nonmatching SFTP file unchanged');
+        echo "F02_LOCAL_PRESENCE_REAL_SFTP_HORIZON_OK (METADATA_ONLY)\n";
+    }
     if ($load) {
         foreach ($folders as $folder) {
             foreach (range(1, 24) as $noise) {
@@ -725,6 +752,9 @@ try {
                     unlink($path);
                 }
             }
+        }
+        if ($sftp && is_file($folder . '/backup_upload.part')) {
+            unlink($folder . '/backup_upload.part');
         }
         if (is_dir($folder)) {
             rmdir($folder);
