@@ -377,7 +377,7 @@ try {
         $rules[$index]->activated_at_utc = CarbonImmutable::now('UTC')->subMinute()->startOfMinute()->format('Y-m-d H:i:s');
         $rules[$index]->save();
     }
-    $bytes = $sftpAbort ? "syntheti" : "synthetic presence fixture\n";
+    $bytes = $sftpAbort ? 'syntheti' : "synthetic presence fixture\n";
     $files = [];
     if ($sftp) {
         // Only this test mode: a disposable loopback SSH server receives
