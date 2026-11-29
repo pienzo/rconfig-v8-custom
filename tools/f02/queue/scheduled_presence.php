@@ -271,11 +271,12 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
-$sftpRewrite = $mode === '14';
+$sftpDeadline = $mode === '15';
+$sftpRewrite = $mode === '14' || $sftpDeadline;
 $sftp = $mode === '12' || $sftpAbort || $sftpRewrite;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
@@ -522,7 +523,7 @@ try {
         };
         presenceTransactionCrashProbe($root, $fixture, $phase, $rules[1], $runs[1], $dispatch, $app);
     } else {
-        $master = new Process([PHP_BINARY, 'artisan', 'horizon', '--environment=production'], $root, null, null, $mixedLoad ? 430 : 150);
+        $master = new Process([PHP_BINARY, 'artisan', 'horizon', '--environment=production'], $root, null, null, $mixedLoad ? 430 : ($sftpDeadline ? 240 : 150));
         $workerStart = hrtime(true);
         $master->start();
         $await = static function (Closure $condition, string $label, int $timeout = 40) use ($master): void {
@@ -649,10 +650,33 @@ try {
                     && count($second['scan']['files']) === 1
                     && $second['scan']['files'][0]['size'] === strlen($bytes . "updated\n"), 'changed file reset persisted quiet baseline');
                 echo "F02_LOCAL_PRESENCE_SFTP_BASELINE_RESET_OK (SYNTHETIC_ONLY)\n";
+                if ($sftpDeadline) {
+                    $writeSftp('rewrite-again', 'F02_LOCAL_PRESENCE_SFTP_SECOND_REWRITE_OK (SYNTHETIC_ONLY)');
+                    presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes . "updated\nagain\n"
+                        && $runs[1]->fresh()->stability_baseline === $second, 'second rewrite before third observation');
+                }
                 $tick = $deadline->addMinute()->addSecond();
                 $await(static fn (): bool => CarbonImmutable::now('UTC')->greaterThanOrEqualTo($tick)
                     && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($changed->getRawOriginal('dispatch_not_before_utc'), 'UTC')), 'next real dispatch after reset', 70);
                 $dispatch->run($app);
+                if ($sftpDeadline) {
+                    $await(static fn (): bool => $runs[1]->fresh()->stability_baseline !== $second
+                        && $queue->size('LocalBackupPresence') === 0, 'third observation after second rewrite');
+                    $thirdRun = $runs[1]->fresh();
+                    $third = $thirdRun->stability_baseline;
+                    $expires = CarbonImmutable::parse($thirdRun->getRawOriginal('deadline_at_utc'), 'UTC');
+                    $lastObserved = CarbonImmutable::parse($thirdRun->getRawOriginal('last_observed_at_utc'), 'UTC');
+                    presenceCheck($thirdRun->status === 'pending' && $thirdRun->reason === 'stability_wait'
+                        && is_array($third) && $third['observed_at'] > $second['observed_at']
+                        && count($third['scan']['files']) === 1
+                        && $third['scan']['files'][0]['size'] === strlen($bytes . "updated\nagain\n")
+                        && $lastObserved->lessThan($expires)
+                        && $expires->getTimestamp() - $lastObserved->getTimestamp() <= 60, 'second baseline reset in final minute');
+                    echo "F02_LOCAL_PRESENCE_SFTP_SECOND_RESET_OK (SYNTHETIC_ONLY)\n";
+                    $await(static fn (): bool => CarbonImmutable::now('UTC')->greaterThanOrEqualTo($expires->addSecond())
+                        && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($thirdRun->getRawOriginal('dispatch_not_before_utc'), 'UTC')), 'real stability deadline elapsed', 70);
+                    $dispatch->run($app);
+                }
             }
             if ($manual) {
                 // Real quiet interval and cooldown; no clock or DB manipulation.
@@ -681,14 +705,24 @@ try {
                     && $negative->fresh()->getRawOriginal() === $negative->getRawOriginal(), 'manual terminal replay unchanged');
                 echo "F02_MANUAL_TERMINAL_REPLAY_OK (SYNTHETIC_ONLY)\n";
             }
-            $await(static fn (): bool => $runs[1]->fresh()->status === 'present'
-                && $runs[2]->fresh()->status === 'absent' && $queue->size('LocalBackupPresence') === 0, 'actual stable presence and deadline absence');
+            $expectedStatus = $sftpDeadline ? 'absent' : 'present';
+            $await(static fn (): bool => $runs[1]->fresh()->status === $expectedStatus
+                && $runs[2]->fresh()->status === 'absent' && $queue->size('LocalBackupPresence') === 0, 'actual terminal outcomes');
             $present = $runs[1]->fresh();
             $absent = $runs[2]->fresh();
-            presenceCheck($present->reason === 'stable_matching_file_observed' && $present->matched_filename === 'backup_final.cfg'
+            $expectedReason = $sftpDeadline ? 'stability_deadline_elapsed' : 'stable_matching_file_observed';
+            presenceCheck($present->reason === $expectedReason && $present->matched_filename === 'backup_final.cfg'
                 && $absent->reason === 'no_matching_file' && $absent->matched_filename === null
                 && $present->stability_baseline === null && $absent->stability_baseline === null, 'exact terminal evidence');
-            echo "F02_PRESENCE_REAL_HORIZON_MIXED_OUTCOMES_OK (SYNTHETIC_ONLY)\n";
+            if ($sftpDeadline) {
+                presenceCheck($present->getRawOriginal('last_observed_at_utc') === $thirdRun->getRawOriginal('last_observed_at_utc')
+                    && $present->getRawOriginal('first_observed_at_utc') === $thirdRun->getRawOriginal('first_observed_at_utc')
+                    && $present->directory_identity === null
+                    && file_get_contents($folders[1] . '/backup_final.cfg') === $bytes . "updated\nagain\n", 'expiry preserves observation and actual file');
+                echo "F02_LOCAL_PRESENCE_SFTP_STABILITY_DEADLINE_OK (METADATA_ONLY)\n";
+            } else {
+                echo "F02_PRESENCE_REAL_HORIZON_MIXED_OUTCOMES_OK (SYNTHETIC_ONLY)\n";
+            }
 
             $dispatch->run($app);
             presenceCheck($queue->size('LocalBackupPresence') === 0
@@ -707,12 +741,19 @@ try {
     }
     presenceCheck([ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count(), DB::table('custom_backup_notification_deliveries')->count()] === $before, 'no receipt or notification');
     foreach ($files as $file) {
-        presenceCheck(file_get_contents($file) === ($sftpRewrite ? $bytes . "updated\n" : $bytes), 'no matching file mutation');
+        $expectedBytes = $sftpDeadline ? $bytes . "updated\nagain\n" : ($sftpRewrite ? $bytes . "updated\n" : $bytes);
+        presenceCheck(file_get_contents($file) === $expectedBytes, 'no matching file mutation');
     }
     if ($sftp) {
         presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'nonmatching SFTP file unchanged');
-        if ($sftpRewrite) {
+        if ($sftpDeadline) {
+            presenceCheck($runs[1]->fresh()->status === 'absent'
+                && $runs[1]->fresh()->reason === 'stability_deadline_elapsed'
+                && $runs[2]->fresh()->status === 'absent'
+                && $runs[2]->fresh()->reason === 'no_matching_file', 'distinct terminal absence reasons');
+            echo "F02_LOCAL_PRESENCE_SFTP_DEADLINE_INTEGRITY_OK (METADATA_ONLY)\n";
+        } elseif ($sftpRewrite) {
             presenceCheck($runs[1]->fresh()->status === 'present'
                 && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
                 && $runs[1]->fresh()->getRawOriginal('last_observed_at_utc') > $changed->getRawOriginal('last_observed_at_utc'), 'third observation stable after rewrite');

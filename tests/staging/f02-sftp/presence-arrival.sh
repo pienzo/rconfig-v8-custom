@@ -6,14 +6,14 @@ test "$(id -u)" = 0
 uid="$1"
 gid="$2"
 mode="${3:-complete}"
-[[ "$mode" = complete || "$mode" = abort || "$mode" = rewrite ]]
+[[ "$mode" = complete || "$mode" = abort || "$mode" = rewrite || "$mode" = rewrite-again ]]
 [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]]
 test "$uid" -ge 1000
 test "$gid" -ge 1000
 test "$(stat -c '%u:%g:%a' /sandbox/incoming)" = "$uid:$gid:700"
 for d in device-1 device-2; do
     test "$(stat -c '%u:%g:%a' "/sandbox/incoming/$d")" = "$uid:$gid:700"
-    if test "$mode" != rewrite; then
+    if test "$mode" != rewrite && test "$mode" != rewrite-again; then
         test -z "$(ls -A "/sandbox/incoming/$d")"
     fi
 done
@@ -66,15 +66,24 @@ for attempt in $(seq 1 15); do
 done
 test "$ready" = 1
 printf 'synthetic presence fixture\n' > /sandbox/keys/payload
-if test "$mode" = rewrite; then
-    cmp /sandbox/keys/payload /sandbox/incoming/device-1/backup_final.cfg
+if test "$mode" = rewrite || test "$mode" = rewrite-again; then
     cmp /sandbox/keys/payload /sandbox/incoming/device-2/backup_upload.part
+    if test "$mode" = rewrite-again; then
+        printf 'updated\n' >> /sandbox/keys/payload
+    fi
+    cmp /sandbox/keys/payload /sandbox/incoming/device-1/backup_final.cfg
     test ! -e /sandbox/incoming/device-1/backup_upload.part
     test ! -e /sandbox/incoming/device-2/backup_final.cfg
-    printf 'updated\n' >> /sandbox/keys/payload
+    if test "$mode" = rewrite-again; then
+        printf 'again\n' >> /sandbox/keys/payload
+        marker='F02_LOCAL_PRESENCE_SFTP_SECOND_REWRITE_OK (SYNTHETIC_ONLY)'
+    else
+        printf 'updated\n' >> /sandbox/keys/payload
+        marker='F02_LOCAL_PRESENCE_SFTP_REWRITE_OK (SYNTHETIC_ONLY)'
+    fi
     printf '%s\n' 'put /sandbox/keys/payload /incoming/device-1/backup_final.cfg' | sftp_batch
     cmp /sandbox/keys/payload /sandbox/incoming/device-1/backup_final.cfg
-    printf '%s\n' 'F02_LOCAL_PRESENCE_SFTP_REWRITE_OK (SYNTHETIC_ONLY)'
+    printf '%s\n' "$marker"
     exit 0
 fi
 if test "$mode" = abort; then
