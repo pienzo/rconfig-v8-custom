@@ -5,6 +5,8 @@ test "${F02_PRESENCE_DISPOSABLE:-}" = 1
 test "$(id -u)" = 0
 uid="$1"
 gid="$2"
+mode="${3:-complete}"
+[[ "$mode" = complete || "$mode" = abort ]]
 [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]]
 test "$uid" -ge 1000
 test "$gid" -ge 1000
@@ -62,6 +64,90 @@ for attempt in $(seq 1 15); do
 done
 test "$ready" = 1
 printf 'synthetic presence fixture\n' > /sandbox/keys/payload
+if test "$mode" = abort; then
+    # SFTP v3 OPEN + WRITE acknowledged, then kill the owned SSH client
+    # without ever sending CLOSE. No fabricated file write on the host.
+    python3 - <<'PY'
+import os
+import select
+import struct
+import subprocess
+import time
+from pathlib import Path
+
+
+def require(condition, label):
+    if not condition:
+        raise RuntimeError("SFTP abort fixture: " + label)
+
+
+def u32(value):
+    return struct.pack(">I", value)
+
+
+def wire_string(value):
+    return u32(len(value)) + value
+
+
+def read_exact(fd, length):
+    result = bytearray()
+    deadline = time.monotonic() + 10
+    while len(result) < length:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0 and bool(select.select([fd], [], [], remaining)[0]), "response timeout")
+        chunk = os.read(fd, length - len(result))
+        require(bool(chunk), "unexpected EOF")
+        result.extend(chunk)
+    return bytes(result)
+
+
+def exchange(client, payload):
+    client.stdin.write(u32(len(payload)) + payload)
+    client.stdin.flush()
+    fd = client.stdout.fileno()
+    length = struct.unpack(">I", read_exact(fd, 4))[0]
+    require(0 < length <= 65536, "bounded packet")
+    return read_exact(fd, length)
+
+
+full = Path("/sandbox/keys/payload").read_bytes()
+prefix = full[:8]
+require(prefix == b"syntheti" and len(full) > len(prefix), "incomplete payload")
+args = [
+    "ssh", "-T", "-s", "-p", "2222", "-i", "/sandbox/keys/client",
+    "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/sandbox/keys/known_hosts",
+    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=3",
+    "presenceupload@127.0.0.1", "sftp",
+]
+for remote in ("/incoming/device-1/backup_final.cfg", "/incoming/device-2/backup_upload.part"):
+    client = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        require(exchange(client, bytes([1]) + u32(3))[:5] == bytes([2]) + u32(3), "v3 negotiation")
+        response = exchange(client, bytes([3]) + u32(1) + wire_string(remote.encode()) + u32(2 | 8 | 16) + u32(0))
+        require(len(response) >= 9 and response[:5] == bytes([102]) + u32(1), "open handle")
+        size = struct.unpack(">I", response[5:9])[0]
+        require(0 < size <= 256 and len(response) == 9 + size, "handle bounds")
+        response = exchange(client, bytes([6]) + u32(2) + wire_string(response[9:]) + struct.pack(">Q", 0) + wire_string(prefix))
+        require(response[:9] == bytes([101]) + u32(2) + u32(0), "acknowledged write")
+        require(Path("/sandbox" + remote).read_bytes() == prefix, "retained prefix")
+        require(client.poll() is None, "client active before interruption")
+        client.kill()
+        require(client.wait(timeout=10) == -9, "client killed before close")
+    finally:
+        if client.poll() is None:
+            client.kill()
+            client.wait(timeout=10)
+        client.stdin.close()
+        client.stdout.close()
+    require(Path("/sandbox" + remote).read_bytes() == prefix, "partial retained after interruption")
+PY
+    printf 'pwd\n' | sftp_batch >/dev/null
+    test ! -e /sandbox/incoming/device-1/backup_upload.part
+    test ! -e /sandbox/incoming/device-2/backup_final.cfg
+    printf '%s\n' 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
+    exit 0
+fi
 printf '%s\n' \
     'put /sandbox/keys/payload /incoming/device-1/backup_upload.part' \
     'rename /incoming/device-1/backup_upload.part /incoming/device-1/backup_final.cfg' \
