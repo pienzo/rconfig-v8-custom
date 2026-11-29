@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\ScheduleController;
+use Illuminate\Console\Scheduling\Schedule;
 
 test('list returns json with scheduled tasks', function () {
     $controller = new ScheduleController;
@@ -29,18 +30,13 @@ test('list includes timezone information', function () {
     }
 });
 
-
 test('list exposes the same next run with an explicit UTC offset without changing the legacy field', function () {
     $event = new class
     {
         public string $command = 'synthetic:schedule';
-
         public string $expression = '30 2 * * 6';
-
         public string $description = 'Synthetic schedule';
-
         public string $timezone = 'Europe/Rome';
-
         public int $calls = 0;
 
         public function nextRunDate(): DateTimeImmutable
@@ -50,9 +46,9 @@ test('list exposes the same next run with an explicit UTC offset without changin
             return new DateTimeImmutable('2026-10-25T02:30:00+02:00');
         }
     };
-    $schedule = Mockery::mock(\Illuminate\Console\Scheduling\Schedule::class);
+    $schedule = Mockery::mock(Schedule::class);
     $schedule->shouldReceive('events')->once()->andReturn([$event]);
-    app()->instance(\Illuminate\Console\Scheduling\Schedule::class, $schedule);
+    app()->instance(Schedule::class, $schedule);
 
     $response = (new ScheduleController)->list();
     $data = json_decode($response->getContent(), true);
