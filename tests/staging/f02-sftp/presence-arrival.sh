@@ -6,7 +6,7 @@ test "$(id -u)" = 0
 uid="$1"
 gid="$2"
 mode="${3:-complete}"
-[[ "$mode" = complete || "$mode" = abort || "$mode" = rewrite || "$mode" = rewrite-again ]]
+[[ "$mode" = complete || "$mode" = abort || "$mode" = rewrite || "$mode" = rewrite-again || "$mode" = live ]]
 [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]]
 test "$uid" -ge 1000
 test "$gid" -ge 1000
@@ -86,10 +86,12 @@ if test "$mode" = rewrite || test "$mode" = rewrite-again; then
     printf '%s\n' "$marker"
     exit 0
 fi
-if test "$mode" = abort; then
-    # SFTP v3 OPEN + WRITE acknowledged, then kill the owned SSH client
-    # without ever sending CLOSE. No fabricated file write on the host.
-    python3 - <<'PY'
+if test "$mode" = abort || test "$mode" = live; then
+    # Live mode holds one actual SFTP handle across the worker observations.
+    if test "$mode" = live; then
+        printf '%s\n' 'put /sandbox/keys/payload /incoming/device-2/backup_upload.part' | sftp_batch
+    fi
+    F02_PRESENCE_MODE="$mode" python3 - <<'PY'
 import os
 import select
 import struct
@@ -142,7 +144,22 @@ args = [
     "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=3",
     "presenceupload@127.0.0.1", "sftp",
 ]
-for remote in ("/incoming/device-1/backup_final.cfg", "/incoming/device-2/backup_upload.part"):
+live = os.environ["F02_PRESENCE_MODE"] == "live"
+paths = ["/incoming/device-1/backup_final.cfg"]
+if not live:
+    paths.append("/incoming/device-2/backup_upload.part")
+
+
+def wait_control(name, client):
+    deadline = time.monotonic() + 210
+    control = Path("/sandbox/incoming") / name
+    while not control.is_file() or control.read_bytes() != b"go\n":
+        require(client.poll() is None and time.monotonic() < deadline, "bounded live control")
+        time.sleep(0.1)
+    require(client.poll() is None, "same client alive at control")
+
+
+for remote in paths:
     client = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         require(exchange(client, bytes([1]) + u32(3))[:5] == bytes([2]) + u32(3), "v3 negotiation")
@@ -150,24 +167,47 @@ for remote in ("/incoming/device-1/backup_final.cfg", "/incoming/device-2/backup
         require(len(response) >= 9 and response[:5] == bytes([102]) + u32(1), "open handle")
         size = struct.unpack(">I", response[5:9])[0]
         require(0 < size <= 256 and len(response) == 9 + size, "handle bounds")
-        response = exchange(client, bytes([6]) + u32(2) + wire_string(response[9:]) + struct.pack(">Q", 0) + wire_string(prefix))
+        handle = response[9:]
+        content = full if live else prefix
+        response = exchange(client, bytes([6]) + u32(2) + wire_string(handle) + struct.pack(">Q", 0) + wire_string(content))
         require(response[:9] == bytes([101]) + u32(2) + u32(0), "acknowledged write")
-        require(Path("/sandbox" + remote).read_bytes() == prefix, "retained prefix")
-        require(client.poll() is None, "client active before interruption")
-        client.kill()
-        require(client.wait(timeout=10) == -9, "client killed before close")
+        require(Path("/sandbox" + remote).read_bytes() == content, "retained bytes")
+        require(client.poll() is None, "client active after write")
+        if live:
+            print("F02_LOCAL_PRESENCE_SFTP_OPEN_READY_OK (SYNTHETIC_ONLY)", flush=True)
+            wait_control("live-append", client)
+            suffix = b"updated\n"
+            response = exchange(client, bytes([6]) + u32(3) + wire_string(handle) + struct.pack(">Q", len(full)) + wire_string(suffix))
+            require(response[:9] == bytes([101]) + u32(3) + u32(0), "same handle append acknowledged")
+            content = full + suffix
+            require(Path("/sandbox" + remote).read_bytes() == content, "appended bytes")
+            print("F02_LOCAL_PRESENCE_SFTP_OPEN_APPEND_OK (SYNTHETIC_ONLY)", flush=True)
+            wait_control("live-close", client)
+            response = exchange(client, bytes([8]) + u32(4) + wire_string(handle))
+            require(response[:5] == bytes([105]) + u32(4), "same handle FSTAT before close")
+            response = exchange(client, bytes([4]) + u32(5) + wire_string(handle))
+            require(response[:9] == bytes([101]) + u32(5) + u32(0), "same handle CLOSE acknowledged")
+            client.stdin.close()
+            require(client.wait(timeout=10) == 0, "client exits after close")
+        else:
+            client.kill()
+            require(client.wait(timeout=10) == -9, "client killed before close")
     finally:
         if client.poll() is None:
             client.kill()
             client.wait(timeout=10)
         client.stdin.close()
         client.stdout.close()
-    require(Path("/sandbox" + remote).read_bytes() == prefix, "partial retained after interruption")
+    require(Path("/sandbox" + remote).read_bytes() == content, "bytes retained after session")
 PY
     printf 'pwd\n' | sftp_batch >/dev/null
     test ! -e /sandbox/incoming/device-1/backup_upload.part
     test ! -e /sandbox/incoming/device-2/backup_final.cfg
-    printf '%s\n' 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
+    if test "$mode" = live; then
+        printf '%s\n' 'F02_LOCAL_PRESENCE_SFTP_OPEN_CLOSE_ACK_OK (SYNTHETIC_ONLY)'
+    else
+        printf '%s\n' 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
+    fi
     exit 0
 fi
 printf '%s\n' \

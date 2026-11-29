@@ -271,12 +271,13 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
 $sftpDeadline = $mode === '15';
-$sftpRewrite = $mode === '14' || $sftpDeadline;
+$sftpLive = $mode === '16';
+$sftpRewrite = $mode === '14' || $sftpDeadline || $sftpLive;
 $sftp = $mode === '12' || $sftpAbort || $sftpRewrite;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
@@ -342,6 +343,7 @@ $manualRules = [];
 $manualTasks = [];
 $manualSessions = [];
 $master = null;
+$liveWriter = null;
 $failed = false;
 
 try {
@@ -382,24 +384,44 @@ try {
     $bytes = $sftpAbort ? 'syntheti' : "synthetic presence fixture\n";
     $files = [];
     // A disposable loopback SSH server writes into ordinary mapped directories.
-    $writeSftp = static function (string $fixtureMode, string $marker) use ($fixture, $root): void {
-        $writer = new Process([
-            'docker', 'run', '--rm', '--network', 'none',
+    $sftpProcess = static function (string $fixtureMode) use ($fixture, $root): Process {
+        $options = $fixtureMode === 'live' ? ['--cidfile', $fixture . '/live.cid'] : [];
+
+        return new Process([
+            'docker', 'run', '--rm', '--network', 'none', ...$options,
             '--mount', 'type=bind,src=' . $fixture . ',dst=/sandbox/incoming',
             '--mount', 'type=bind,src=' . $root . '/tests/staging/f02-sftp/presence-arrival.sh,dst=/probe.sh,readonly',
             '--env', 'F02_PRESENCE_DISPOSABLE=1',
             '--entrypoint', '/bin/bash', 'rconfig-f02-sftp-ci', '/probe.sh',
             (string) fileowner($fixture), (string) filegroup($fixture), $fixtureMode,
-        ], $root, null, null, 60);
+        ], $root, null, null, $fixtureMode === 'live' ? 300 : 60);
+    };
+    $writeSftp = static function (string $fixtureMode, string $marker) use ($sftpProcess): void {
+        $writer = $sftpProcess($fixtureMode);
         $writer->run();
         presenceCheck($writer->isSuccessful() && in_array($marker, explode("\n", trim($writer->getOutput())), true), 'actual SFTP fixture completion');
         echo $marker . "\n";
     };
+    $awaitLiveMarker = static function (Process $writer, string $marker): void {
+        $until = microtime(true) + 35;
+        while (! in_array($marker, explode("\n", trim($writer->getOutput())), true)) {
+            presenceCheck($writer->isRunning() && microtime(true) < $until, 'live SFTP marker: ' . $marker);
+            usleep(100000);
+        }
+        presenceCheck($writer->isRunning(), 'owned SFTP client container remains running');
+        echo $marker . "\n";
+    };
     if ($sftp) {
-        $uploadMarker = $sftpAbort
-            ? 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
-            : 'F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)';
-        $writeSftp($sftpAbort ? 'abort' : 'complete', $uploadMarker);
+        if ($sftpLive) {
+            $liveWriter = $sftpProcess('live');
+            $liveWriter->start();
+            $awaitLiveMarker($liveWriter, 'F02_LOCAL_PRESENCE_SFTP_OPEN_READY_OK (SYNTHETIC_ONLY)');
+        } else {
+            $uploadMarker = $sftpAbort
+                ? 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
+                : 'F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)';
+            $writeSftp($sftpAbort ? 'abort' : 'complete', $uploadMarker);
+        }
         presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
             && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[1] . '/backup_upload.part')
@@ -618,7 +640,12 @@ try {
                 $first = $runs[1]->fresh()->stability_baseline;
                 presenceCheck(is_array($first) && count($first['scan']['files']) === 1
                     && $first['scan']['files'][0]['size'] === strlen($bytes), 'original persisted SFTP baseline');
-                $writeSftp('rewrite', 'F02_LOCAL_PRESENCE_SFTP_REWRITE_OK (SYNTHETIC_ONLY)');
+                if ($sftpLive) {
+                    presenceCheck($liveWriter->isRunning() && file_put_contents($fixture . '/live-append', "go\n") === 3, 'release same-handle append');
+                    $awaitLiveMarker($liveWriter, 'F02_LOCAL_PRESENCE_SFTP_OPEN_APPEND_OK (SYNTHETIC_ONLY)');
+                } else {
+                    $writeSftp('rewrite', 'F02_LOCAL_PRESENCE_SFTP_REWRITE_OK (SYNTHETIC_ONLY)');
+                }
                 presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes . "updated\n"
                     && $runs[1]->fresh()->stability_baseline === $first, 'changed bytes before next observation');
             }
@@ -757,7 +784,17 @@ try {
             presenceCheck($runs[1]->fresh()->status === 'present'
                 && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
                 && $runs[1]->fresh()->getRawOriginal('last_observed_at_utc') > $changed->getRawOriginal('last_observed_at_utc'), 'third observation stable after rewrite');
-            echo "F02_LOCAL_PRESENCE_SFTP_REWRITE_STABLE_OK (METADATA_ONLY)\n";
+            if ($sftpLive) {
+                presenceCheck($liveWriter->isRunning() && ! file_exists($fixture . '/live-close'), 'terminal presence before permitted SFTP close');
+                echo "F02_LOCAL_PRESENCE_SFTP_OPEN_PRESENT_BEFORE_CLOSE_OK (METADATA_ONLY)\n";
+                presenceCheck(file_put_contents($fixture . '/live-close', "go\n") === 3, 'release same-handle close');
+                $liveWriter->wait();
+                presenceCheck($liveWriter->isSuccessful() && in_array('F02_LOCAL_PRESENCE_SFTP_OPEN_CLOSE_ACK_OK (SYNTHETIC_ONLY)', explode("\n", trim($liveWriter->getOutput())), true), 'actual FSTAT and CLOSE acknowledged on same handle');
+                presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes . "updated\n", 'final bytes after SFTP close');
+                echo "F02_LOCAL_PRESENCE_SFTP_OPEN_CLOSE_ACK_OK (SYNTHETIC_ONLY)\n";
+            } else {
+                echo "F02_LOCAL_PRESENCE_SFTP_REWRITE_STABLE_OK (METADATA_ONLY)\n";
+            }
         } elseif ($sftpAbort) {
             presenceCheck($runs[1]->fresh()->status === 'present'
                 && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
@@ -797,6 +834,34 @@ try {
     fwrite(STDERR, ($exception instanceof RuntimeException && str_starts_with($message, 'F02 presence probe failed: ')
         ? $message : 'F02 presence probe failed: ' . get_class($exception)) . PHP_EOL);
 } finally {
+    if ($liveWriter !== null) {
+        if ($liveWriter->isRunning()) {
+            $failed = true;
+            $liveWriter->stop(2);
+        }
+        // Only a container ID generated by Docker for this disposable run.
+        $cidPath = $fixture . '/live.cid';
+        if (is_file($cidPath)) {
+            $cid = trim((string) file_get_contents($cidPath));
+            if (preg_match('/\A[0-9a-f]{64}\z/', $cid) === 1) {
+                $inspect = new Process(['docker', 'container', 'inspect', $cid], $root, null, null, 10);
+                $inspect->run();
+                if ($inspect->isSuccessful()) {
+                    $remove = new Process(['docker', 'container', 'rm', '-f', $cid], $root, null, null, 15);
+                    $remove->run();
+                    $failed = $failed || ! $remove->isSuccessful();
+                }
+            } else {
+                $failed = true;
+            }
+        }
+        foreach (['live.cid', 'live-append', 'live-close'] as $control) {
+            $controlPath = $fixture . '/' . $control;
+            if (is_file($controlPath)) {
+                unlink($controlPath);
+            }
+        }
+    }
     if ($master !== null && $master->isRunning()) {
         $master->signal(SIGINT);
         $until = microtime(true) + 15;

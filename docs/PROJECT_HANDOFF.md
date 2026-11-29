@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-29 — SFTP stability deadline accepted; same-handle candidate (STEPS 335.Q–S)
+
+- #322 exact head `de8eb86e0ee0052dc014ed9af8fb7646eaef9ffd` accepted 6/6 across runs 46313339485/46313339798; merged `65387c110f005167df61fe061b6f0f6253e23211`, identical tree `71b521748e424bb163ae1b9e781599cf54dbb71a`; #321 closed. Job 141504502160 emitted first and second SFTP rewrites and resets, final-minute pending evidence, ABSENT/stability_deadline_elapsed while file remains, integrity and replay. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. No independent review, runtime or VM changes.
+- #323 candidate: single authenticated SFTP handle remains open across three real observations, append after first observation, second resets baseline, third PRESENT metadata only while handle still open; actual FSTAT and CLOSE acknowledged only after terminal and no receipt/notification checks. Bounded control markers and isolated container cleanup. Not transfer-completion proof; no runtime changes. Exact-head CI required. FTP/FTPS, empty/stale protocol cases, distinct uploader identities and independent review remain open; main unchanged; no deployment or release approval.
+
 ## 2026-11-29 — SFTP rewrite accepted; stability deadline candidate (STEPS 335.L–N)
 
 - #320 exact head `b81fb026cfcbdaf51bdffd1e7889ac0fda7f3ead` accepted 6/6 across runs 46308875863/46308875828; merged `328e294e6d6d3a679d58e54d2fd49636935d185a`, identical tree `99d8b21c8a04b2a604c2ed6279cfe1016d43a3a3`; #319 closed. Job 141490451723: actual rewrite 20:59:04 UTC, persisted baseline reset 21:00:03, stable third observation 21:01:03. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. No independent review, VM or runtime changes.
