@@ -28,3 +28,39 @@ test('list includes timezone information', function () {
         expect(true)->toBeTrue(); // No tasks to test
     }
 });
+
+
+test('list exposes the same next run with an explicit UTC offset without changing the legacy field', function () {
+    $event = new class
+    {
+        public string $command = 'synthetic:schedule';
+
+        public string $expression = '30 2 * * 6';
+
+        public string $description = 'Synthetic schedule';
+
+        public string $timezone = 'Europe/Rome';
+
+        public int $calls = 0;
+
+        public function nextRunDate(): DateTimeImmutable
+        {
+            $this->calls++;
+
+            return new DateTimeImmutable('2026-10-25T02:30:00+02:00');
+        }
+    };
+    $schedule = Mockery::mock(\Illuminate\Console\Scheduling\Schedule::class);
+    $schedule->shouldReceive('events')->once()->andReturn([$event]);
+    app()->instance(\Illuminate\Console\Scheduling\Schedule::class, $schedule);
+
+    $response = (new ScheduleController)->list();
+    $data = json_decode($response->getContent(), true);
+    expect($response->getStatusCode())->toBe(200);
+    expect($event->calls)->toBe(1);
+    expect($data['scheduled_tasks'][0])->toMatchArray([
+        'next_run' => '2026-10-25 02:30:00',
+        'next_run_iso' => '2026-10-25T02:30:00+02:00',
+        'timezone' => 'Europe/Rome',
+    ]);
+});

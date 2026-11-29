@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted } from "vue";
 import axios from "axios";
-import cronstrue from "cronstrue";
+import { describeScheduledCron, formatScheduledNextRun } from "./scheduledTaskPresentation.js";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import RcBadge from "@/pages/Shared/Badges/RcBadge.vue";
@@ -23,7 +23,7 @@ const fetchScheduledTasks = async () => {
 		if (response.data && response.data.success && Array.isArray(response.data.scheduled_tasks)) {
 			tasks.value = response.data.scheduled_tasks.map((task) => ({
 				...task,
-				humanReadableSchedule: parseCronExpression(task.expression),
+				humanReadableSchedule: describeScheduledCron(task.expression),
 				taskType: getTaskType(task.command),
 			}));
 			// console.log("Schedules fetched successfully:", response.data.scheduled_tasks);
@@ -37,32 +37,6 @@ const fetchScheduledTasks = async () => {
 		console.error("Error fetching schedules:", err);
 	} finally {
 		isLoading.value = false;
-	}
-};
-
-// Parse cron expression to human readable
-const parseCronExpression = (expression) => {
-	try {
-		let exp = cronstrue.toString(expression, {
-			throwExceptionOnParseError: false,
-			verbose: false,
-			dayOfWeekStartIndexZero: false,
-		});
-
-		// if expression is 0 0 * * 0 then Every Sunday at midnight
-		if (expression === "0 0 * * 0") {
-			exp = "Every Sunday at midnight";
-		}
-
-		// if exp begins with An error occurred when return null
-		if (exp.startsWith("An error occurred")) {
-			console.log(exp.startsWith("An error occurred"));
-			return null; // Fallback to original expression
-		}
-		return exp;
-	} catch (error) {
-		console.warn("Failed to parse cron expression:", expression, error);
-		return expression; // Fallback to original expression
 	}
 };
 
@@ -98,15 +72,6 @@ const getBadgeVariant = (taskType) => {
 // Truncate command for display
 const truncateCommand = (command, maxLength = 60) => {
 	return command.length > maxLength ? `${command.substring(0, maxLength)}...` : command;
-};
-
-// Format next run date
-const formatNextRun = (dateString) => {
-	try {
-		return new Date(dateString).toLocaleString();
-	} catch {
-		return dateString;
-	}
 };
 
 // Load data on component mount
@@ -182,7 +147,7 @@ onMounted(() => {
 								<TableHead>Task Type</TableHead>
 								<TableHead>Command</TableHead>
 								<TableHead>Schedule</TableHead>
-								<TableHead>Next Run</TableHead>
+								<TableHead>Next Run (schedule time)</TableHead>
 							</TableRow>
 						</TableHeader>
 						<TableBody>
@@ -214,7 +179,7 @@ onMounted(() => {
 										</div>
 									</TableCell>
 									<TableCell class="text-sm">
-										{{ formatNextRun(task.next_run) }}
+										{{ formatScheduledNextRun(task) }}
 									</TableCell>
 								</TableRow>
 							</template>
