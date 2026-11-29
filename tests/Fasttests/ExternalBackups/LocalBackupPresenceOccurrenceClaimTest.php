@@ -182,6 +182,198 @@ test('scheduler reserves only due UTC occurrences using application cron timezon
     Bus::assertNothingDispatched();
 });
 
+test('scheduler skips a nonexistent spring-forward local minute without catchup', function () {
+    config([
+        'local-backup-presence.queue_enabled' => true,
+        'local-backup-presence.scheduler_enabled' => true,
+        'local-backup-presence.catchup_enabled' => false,
+        'local-backup-presence.dispatch_enabled' => false,
+        'app.timezone' => 'Europe/Rome',
+    ]);
+    $this->task->update(['task_cron' => '30 2 * * *']);
+    $this->rule->activated_at_utc = '2026-03-27 00:00:00';
+    $this->rule->deadline_seconds = 180;
+    $this->rule->save();
+    $before = [ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count()];
+    Bus::fake();
+    $planner = app(LocalBackupPresenceSchedulePlanner::class);
+
+    CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-03-28 01:30:00', 'UTC'));
+    $planner->reserveDue();
+    expect($this->rule->runs()->count())->toBe(1);
+
+    // In Rome, 02:00 jumps to 03:00 on March 29; 02:30 does not exist.
+    foreach (['00:30:00', '00:59:00', '01:00:00', '01:30:00', '02:30:00'] as $time) {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-03-29 ' . $time, 'UTC'));
+        $planner->reserveDue();
+        expect($this->rule->runs()->count())->toBe(1);
+    }
+
+    CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-03-30 00:30:00', 'UTC'));
+    $planner->reserveDue();
+    $planner->reserveDue();
+
+    $runs = $this->rule->runs()->orderBy('scheduled_at_utc')->get();
+    expect($runs->map(fn ($run) => $run->getRawOriginal('scheduled_at_utc'))->all())->toBe([
+        '2026-03-28 01:30:00',
+        '2026-03-30 00:30:00',
+    ]);
+    expect($runs->map(fn ($run) => $run->getRawOriginal('deadline_at_utc'))->all())->toBe([
+        '2026-03-28 01:33:00',
+        '2026-03-30 00:33:00',
+    ]);
+    foreach ($runs as $run) {
+        expect($run->status)->toBe('pending');
+        expect($run->criteria_snapshot['timezone'])->toBe('Europe/Rome');
+        expect($run->criteria_snapshot['cron'])->toBe('30 2 * * *');
+    }
+    expect([ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count()])->toBe($before);
+    Bus::assertNothingDispatched();
+});
+
+test('scheduler keeps both repeated fall-back local minutes distinct in UTC and deduplicates replay', function () {
+    config([
+        'local-backup-presence.queue_enabled' => true,
+        'local-backup-presence.scheduler_enabled' => true,
+        'local-backup-presence.catchup_enabled' => false,
+        'local-backup-presence.dispatch_enabled' => false,
+        'app.timezone' => 'Europe/Rome',
+    ]);
+    $this->task->update(['task_cron' => '30 2 * * *']);
+    $this->rule->activated_at_utc = '2026-10-24 00:00:00';
+    $this->rule->deadline_seconds = 180;
+    $this->rule->save();
+    $before = [ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count()];
+    Bus::fake();
+    $planner = app(LocalBackupPresenceSchedulePlanner::class);
+
+    // 02:30 occurs once at UTC+02 and once at UTC+01.
+    $first = CarbonImmutable::parse('2026-10-25 00:30:00', 'UTC');
+    $second = CarbonImmutable::parse('2026-10-25 01:30:00', 'UTC');
+    expect($first->setTimezone('Europe/Rome')->format('H:i P'))->toBe('02:30 +02:00');
+    expect($second->setTimezone('Europe/Rome')->format('H:i P'))->toBe('02:30 +01:00');
+
+    foreach ([$first, $second] as $index => $instant) {
+        CarbonImmutable::setTestNow($instant->subMinute());
+        $planner->reserveDue();
+        expect($this->rule->runs()->count())->toBe($index);
+
+        CarbonImmutable::setTestNow($instant);
+        $planner->reserveDue();
+        CarbonImmutable::setTestNow($instant->addSeconds(20));
+        $planner->reserveDue();
+        expect($this->rule->runs()->count())->toBe($index + 1);
+    }
+
+    $runs = $this->rule->runs()->orderBy('scheduled_at_utc')->get();
+    expect($runs->pluck('id')->unique()->count())->toBe(2);
+    expect($runs->map(fn ($run) => $run->getRawOriginal('scheduled_at_utc'))->all())->toBe([
+        '2026-10-25 00:30:00',
+        '2026-10-25 01:30:00',
+    ]);
+    expect($runs->map(fn ($run) => $run->getRawOriginal('deadline_at_utc'))->all())->toBe([
+        '2026-10-25 00:33:00',
+        '2026-10-25 01:33:00',
+    ]);
+    foreach ($runs as $run) {
+        expect($run->status)->toBe('pending');
+        expect($run->criteria_snapshot['timezone'])->toBe('Europe/Rome');
+        expect($run->criteria_snapshot['cron'])->toBe('30 2 * * *');
+    }
+    expect([ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count()])->toBe($before);
+    Bus::assertNothingDispatched();
+});
+
+test('claim rejects the shifted spring-forward hour and accepts an actual matching local minute', function () {
+    $previousTimezone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Dublin');
+    try {
+        config(['app.timezone' => 'Europe/Rome']);
+        $this->task->update(['task_cron' => '30 2 * * *']);
+        $this->rule->activated_at_utc = '2026-03-27 00:00:00';
+        $this->rule->deadline_seconds = 180;
+        $this->rule->save();
+
+        $shifted = CarbonImmutable::parse('2026-03-29 01:30:00', 'UTC');
+        expect($shifted->setTimezone('Europe/Rome')->format('H:i P'))->toBe('03:30 +02:00');
+        expect(fn () => $this->service->claim($this->rule->id, $shifted))->toThrow(DomainException::class);
+        expect($this->rule->runs()->count())->toBe(0);
+
+        // A real 03:30 schedule must not be suppressed by the spring transition.
+        $this->task->update(['task_cron' => '30 3 * * *']);
+        $this->rule->activated_at_utc = '2026-03-29 01:29:00';
+        $this->rule->save();
+        $rule = $this->rule->fresh();
+        expect($rule->getRawOriginal('activated_at_utc'))->toBe('2026-03-29 01:29:00');
+        expect($rule->activated_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:29:00 +00:00');
+
+        $run = $this->service->claim($rule->id, $shifted);
+        expect($run->getRawOriginal('scheduled_at_utc'))->toBe('2026-03-29 01:30:00');
+        expect($run->getRawOriginal('deadline_at_utc'))->toBe('2026-03-29 01:33:00');
+        expect($run->scheduled_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:30:00 +00:00');
+        expect($run->deadline_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:33:00 +00:00');
+        expect($run->first_observed_at_utc)->toBeNull();
+        expect($run->last_observed_at_utc)->toBeNull();
+        expect($this->service->claim($rule->id, $shifted)->id)->toBe($run->id);
+        expect($rule->runs()->count())->toBe(1);
+
+        $state = app(LocalBackupPresenceRunState::class);
+        $evidence = ['status' => 'absent', 'reason' => 'no_matching_file', 'filename' => null];
+        $state->record($rule->id, $run->id, $shifted->addSeconds(30), $evidence);
+        $observed = $state->record($rule->id, $run->id, $shifted->addMinutes(2), $evidence);
+        expect($observed->getRawOriginal('first_observed_at_utc'))->toBe('2026-03-29 01:30:30');
+        expect($observed->getRawOriginal('last_observed_at_utc'))->toBe('2026-03-29 01:32:00');
+        expect($observed->first_observed_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:30:30 +00:00');
+        expect($observed->last_observed_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:32:00 +00:00');
+        expect($state->expire($rule->id, $run->id, $shifted->addMinutes(3))->status)->toBe('absent');
+        expect($rule->runs()->count())->toBe(1);
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
+});
+
+test('bounded catchup never invents a spring occurrence and recovers both real autumn minutes', function () {
+    config([
+        'local-backup-presence.queue_enabled' => true,
+        'local-backup-presence.scheduler_enabled' => true,
+        'local-backup-presence.catchup_enabled' => true,
+        'local-backup-presence.dispatch_enabled' => false,
+        'app.timezone' => 'Europe/Rome',
+    ]);
+    $this->task->update(['task_cron' => '30 2 * * *']);
+    $this->rule->activated_at_utc = '2026-03-27 00:00:00';
+    $this->rule->deadline_seconds = 180;
+    $this->rule->save();
+    $before = [ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count()];
+    Bus::fake();
+    $planner = app(LocalBackupPresenceSchedulePlanner::class);
+
+    foreach (['2026-03-29 01:28:00', '2026-03-29 01:32:00'] as $time) {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse($time, 'UTC'));
+        $planner->reserveDue();
+        expect($this->rule->runs()->count())->toBe(0);
+    }
+    expect($this->rule->fresh()->getRawOriginal('scheduler_checked_minute_utc'))->toBe('2026-03-29 01:32:00');
+
+    foreach (['2026-10-25 00:28:00', '2026-10-25 00:32:00', '2026-10-25 01:28:00', '2026-10-25 01:32:00'] as $time) {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse($time, 'UTC'));
+        $planner->reserveDue();
+        $planner->reserveDue();
+    }
+    $runs = $this->rule->runs()->orderBy('scheduled_at_utc')->get();
+    expect($runs->map(fn ($run) => $run->getRawOriginal('scheduled_at_utc'))->all())->toBe([
+        '2026-10-25 00:30:00',
+        '2026-10-25 01:30:00',
+    ]);
+    expect($runs->map(fn ($run) => $run->getRawOriginal('deadline_at_utc'))->all())->toBe([
+        '2026-10-25 00:33:00',
+        '2026-10-25 01:33:00',
+    ]);
+    expect($this->rule->fresh()->getRawOriginal('scheduler_checked_minute_utc'))->toBe('2026-10-25 01:32:00');
+    expect([ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count()])->toBe($before);
+    Bus::assertNothingDispatched();
+});
+
 test('scheduler refuses incomplete gates demo and paused or disabled tasks', function () {
     CarbonImmutable::setTestNow($this->instant);
     $planner = app(LocalBackupPresenceSchedulePlanner::class);

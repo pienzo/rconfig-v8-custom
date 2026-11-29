@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\LocalBackupPresenceUtcDateTime;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
@@ -31,10 +32,10 @@ class LocalBackupPresenceRun extends BaseModel
         return [
             'criteria_snapshot' => 'array',
             'stability_baseline' => 'array',
-            'scheduled_at_utc' => 'datetime',
-            'deadline_at_utc' => 'datetime',
-            'first_observed_at_utc' => 'datetime',
-            'last_observed_at_utc' => 'datetime',
+            'scheduled_at_utc' => LocalBackupPresenceUtcDateTime::class,
+            'deadline_at_utc' => LocalBackupPresenceUtcDateTime::class,
+            'first_observed_at_utc' => LocalBackupPresenceUtcDateTime::class,
+            'last_observed_at_utc' => LocalBackupPresenceUtcDateTime::class,
         ];
     }
 

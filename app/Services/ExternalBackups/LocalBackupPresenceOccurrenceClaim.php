@@ -6,7 +6,6 @@ use App\Models\LocalBackupPresenceRule;
 use App\Models\LocalBackupPresenceRun;
 use Carbon\CarbonImmutable;
 use Cron\CronExpression;
-use DateTimeZone;
 use DomainException;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -56,7 +55,7 @@ final class LocalBackupPresenceOccurrenceClaim
             $cron = implode(' ', $task->task_cron);
             $timezone = (string) config('app.timezone', 'UTC');
             if (count($task->task_cron) !== 5 || ! CronExpression::isValidExpression($cron)
-                || ! (new CronExpression($cron))->isDue($utc, (new DateTimeZone($timezone))->getName())) {
+                || ! LocalBackupPresenceCronMinute::matches(new CronExpression($cron), $utc, $timezone)) {
                 throw new DomainException('Local backup occurrence does not match its task schedule.');
             }
 
