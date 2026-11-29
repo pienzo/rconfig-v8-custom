@@ -271,10 +271,11 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13'], true)) {
     exit(2);
 }
-$sftp = $mode === '12';
+$sftpAbort = $mode === '13';
+$sftp = $mode === '12' || $sftpAbort;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
 $load = $mode === '1' || $mixedLoad;
@@ -376,7 +377,7 @@ try {
         $rules[$index]->activated_at_utc = CarbonImmutable::now('UTC')->subMinute()->startOfMinute()->format('Y-m-d H:i:s');
         $rules[$index]->save();
     }
-    $bytes = "synthetic presence fixture\n";
+    $bytes = $sftpAbort ? "syntheti" : "synthetic presence fixture\n";
     $files = [];
     if ($sftp) {
         // Only this test mode: a disposable loopback SSH server receives
@@ -387,15 +388,18 @@ try {
             '--mount', 'type=bind,src=' . $root . '/tests/staging/f02-sftp/presence-arrival.sh,dst=/probe.sh,readonly',
             '--env', 'F02_PRESENCE_DISPOSABLE=1',
             '--entrypoint', '/bin/bash', 'rconfig-f02-sftp-ci', '/probe.sh',
-            (string) fileowner($fixture), (string) filegroup($fixture),
+            (string) fileowner($fixture), (string) filegroup($fixture), $sftpAbort ? 'abort' : 'complete',
         ], $root, null, null, 60);
         $writer->run();
-        presenceCheck($writer->isSuccessful() && in_array('F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)', explode("\n", trim($writer->getOutput())), true), 'actual SFTP transfer and rename');
+        $uploadMarker = $sftpAbort
+            ? 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
+            : 'F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)';
+        presenceCheck($writer->isSuccessful() && in_array($uploadMarker, explode("\n", trim($writer->getOutput())), true), 'actual SFTP fixture completion');
         presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
             && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[1] . '/backup_upload.part')
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact SFTP arrivals and partial isolation');
-        echo "F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)\n";
+        echo $uploadMarker . "\n";
     }
     foreach ($load ? $folders : [1 => $folders[1]] as $index => $folder) {
         $files[$index] = $folder . '/backup_final.cfg';
@@ -681,7 +685,15 @@ try {
     if ($sftp) {
         presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'nonmatching SFTP file unchanged');
-        echo "F02_LOCAL_PRESENCE_REAL_SFTP_HORIZON_OK (METADATA_ONLY)\n";
+        if ($sftpAbort) {
+            presenceCheck($runs[1]->fresh()->status === 'present'
+                && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
+                && $runs[2]->fresh()->status === 'absent'
+                && $runs[2]->fresh()->reason === 'no_matching_file', 'interrupted SFTP metadata-only boundary');
+            echo "F02_LOCAL_PRESENCE_SFTP_ABORT_BOUNDARY_OK (METADATA_ONLY_NOT_VERIFIED)\n";
+        } else {
+            echo "F02_LOCAL_PRESENCE_REAL_SFTP_HORIZON_OK (METADATA_ONLY)\n";
+        }
     }
     if ($load) {
         foreach ($folders as $folder) {
