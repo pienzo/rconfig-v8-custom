@@ -79,7 +79,7 @@ final class LocalBackupPresenceSchedulePlanner
                     throw new DomainException('Invalid local backup task schedule.');
                 }
 
-                if ((new CronExpression($cron))->isDue($minute, $timezone)) {
+                if (LocalBackupPresenceCronMinute::matches(new CronExpression($cron), $minute, $timezone)) {
                     $this->claimer->claim($rule->id, $minute);
                 }
             } catch (DomainException|InvalidArgumentException|ModelNotFoundException) {

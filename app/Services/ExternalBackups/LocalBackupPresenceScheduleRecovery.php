@@ -85,7 +85,7 @@ final class LocalBackupPresenceScheduleRecovery
 
             $expression = new CronExpression($cron);
             for ($candidate = $start; $candidate->lessThanOrEqualTo($minute); $candidate = $candidate->addMinute()) {
-                if ($candidate->format('Y-m-d H:i:s') >= $activation && $expression->isDue($candidate, $timezone)) {
+                if ($candidate->format('Y-m-d H:i:s') >= $activation && LocalBackupPresenceCronMinute::matches($expression, $candidate, $timezone)) {
                     $this->claimer->claim($ruleId, $candidate);
                 }
             }
