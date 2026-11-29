@@ -271,11 +271,12 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
-$sftp = $mode === '12' || $sftpAbort;
+$sftpRewrite = $mode === '14';
+$sftp = $mode === '12' || $sftpAbort || $sftpRewrite;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
 $load = $mode === '1' || $mixedLoad;
@@ -379,27 +380,29 @@ try {
     }
     $bytes = $sftpAbort ? 'syntheti' : "synthetic presence fixture\n";
     $files = [];
-    if ($sftp) {
-        // Only this test mode: a disposable loopback SSH server receives
-        // actual SFTP writes directly in the ordinary mapped directories.
+    // A disposable loopback SSH server writes into ordinary mapped directories.
+    $writeSftp = static function (string $fixtureMode, string $marker) use ($fixture, $root): void {
         $writer = new Process([
             'docker', 'run', '--rm', '--network', 'none',
             '--mount', 'type=bind,src=' . $fixture . ',dst=/sandbox/incoming',
             '--mount', 'type=bind,src=' . $root . '/tests/staging/f02-sftp/presence-arrival.sh,dst=/probe.sh,readonly',
             '--env', 'F02_PRESENCE_DISPOSABLE=1',
             '--entrypoint', '/bin/bash', 'rconfig-f02-sftp-ci', '/probe.sh',
-            (string) fileowner($fixture), (string) filegroup($fixture), $sftpAbort ? 'abort' : 'complete',
+            (string) fileowner($fixture), (string) filegroup($fixture), $fixtureMode,
         ], $root, null, null, 60);
         $writer->run();
+        presenceCheck($writer->isSuccessful() && in_array($marker, explode("\n", trim($writer->getOutput())), true), 'actual SFTP fixture completion');
+        echo $marker . "\n";
+    };
+    if ($sftp) {
         $uploadMarker = $sftpAbort
             ? 'F02_LOCAL_PRESENCE_SFTP_ABORT_BEFORE_CLOSE_OK (SYNTHETIC_ONLY)'
             : 'F02_LOCAL_PRESENCE_REAL_SFTP_UPLOAD_OK (SYNTHETIC_ONLY)';
-        presenceCheck($writer->isSuccessful() && in_array($uploadMarker, explode("\n", trim($writer->getOutput())), true), 'actual SFTP fixture completion');
+        $writeSftp($sftpAbort ? 'abort' : 'complete', $uploadMarker);
         presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
             && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[1] . '/backup_upload.part')
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact SFTP arrivals and partial isolation');
-        echo $uploadMarker . "\n";
     }
     foreach ($load ? $folders : [1 => $folders[1]] as $index => $folder) {
         $files[$index] = $folder . '/backup_final.cfg';
@@ -610,6 +613,14 @@ try {
                 && $runs[2]->fresh()->reason === 'no_matching_file'
                 && $queue->size('LocalBackupPresence') === 0, 'actual initial worker observations');
             presenceCheck($runs[1]->fresh()->status === 'pending' && $runs[2]->fresh()->status === 'pending', 'initial outcomes pending');
+            if ($sftpRewrite) {
+                $first = $runs[1]->fresh()->stability_baseline;
+                presenceCheck(is_array($first) && count($first['scan']['files']) === 1
+                    && $first['scan']['files'][0]['size'] === strlen($bytes), 'original persisted SFTP baseline');
+                $writeSftp('rewrite', 'F02_LOCAL_PRESENCE_SFTP_REWRITE_OK (SYNTHETIC_ONLY)');
+                presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes . "updated\n"
+                    && $runs[1]->fresh()->stability_baseline === $first, 'changed bytes before next observation');
+            }
             if ($manual) {
                 $await(static fn (): bool => $manualSessions[1]->fresh()->status === 'pending'
                     && $manualSessions[2]->fresh()->status === 'absent'
@@ -627,6 +638,22 @@ try {
             $deadline = CarbonImmutable::parse($runs[2]->getRawOriginal('deadline_at_utc'), 'UTC');
             $await(static fn (): bool => CarbonImmutable::now('UTC')->greaterThanOrEqualTo($deadline->addSecond()), 'real deadline elapsed', 70);
             $dispatch->run($app);
+            if ($sftpRewrite) {
+                $await(static fn (): bool => $runs[1]->fresh()->stability_baseline !== $first
+                    && $runs[2]->fresh()->status === 'absent'
+                    && $queue->size('LocalBackupPresence') === 0, 'real second observation after SFTP rewrite');
+                $changed = $runs[1]->fresh();
+                $second = $changed->stability_baseline;
+                presenceCheck($changed->status === 'pending' && $changed->reason === 'stability_wait'
+                    && is_array($second) && $second['observed_at'] > $first['observed_at']
+                    && count($second['scan']['files']) === 1
+                    && $second['scan']['files'][0]['size'] === strlen($bytes . "updated\n"), 'changed file reset persisted quiet baseline');
+                echo "F02_LOCAL_PRESENCE_SFTP_BASELINE_RESET_OK (SYNTHETIC_ONLY)\n";
+                $tick = $deadline->addMinute()->addSecond();
+                $await(static fn (): bool => CarbonImmutable::now('UTC')->greaterThanOrEqualTo($tick)
+                    && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($changed->getRawOriginal('dispatch_not_before_utc'), 'UTC')), 'next real dispatch after reset', 70);
+                $dispatch->run($app);
+            }
             if ($manual) {
                 // Real quiet interval and cooldown; no clock or DB manipulation.
                 $await(static fn (): bool => time() >= max($pending->next_observation_at, $pending->dispatch_not_before), 'real manual continuation due', 65);
@@ -680,12 +707,17 @@ try {
     }
     presenceCheck([ExternalBackupCheckRun::count(), ExternalBackupFileReceipt::count(), DB::table('custom_backup_notification_deliveries')->count()] === $before, 'no receipt or notification');
     foreach ($files as $file) {
-        presenceCheck(file_get_contents($file) === $bytes, 'no matching file mutation');
+        presenceCheck(file_get_contents($file) === ($sftpRewrite ? $bytes . "updated\n" : $bytes), 'no matching file mutation');
     }
     if ($sftp) {
         presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'nonmatching SFTP file unchanged');
-        if ($sftpAbort) {
+        if ($sftpRewrite) {
+            presenceCheck($runs[1]->fresh()->status === 'present'
+                && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
+                && $runs[1]->fresh()->getRawOriginal('last_observed_at_utc') > $changed->getRawOriginal('last_observed_at_utc'), 'third observation stable after rewrite');
+            echo "F02_LOCAL_PRESENCE_SFTP_REWRITE_STABLE_OK (METADATA_ONLY)\n";
+        } elseif ($sftpAbort) {
             presenceCheck($runs[1]->fresh()->status === 'present'
                 && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
                 && $runs[2]->fresh()->status === 'absent'
