@@ -22,3 +22,7 @@ Last operator report STEP82: clean checkout `9910e66e`, older image `977c3152`, 
 ## F02 browser acceptance and installed-baseline upgrade gate (2026-11-27)
 
 #294 15/15 and #296 14/14 passed actual Chromium to scheduler/Redis/Horizon, including manual stable present/absent/restart and scheduled create/activate/history/suspend/next due tick. Accepted source `2117c92e208054ca9a193c00917851ca95089f34`. These are hosted synthetic metadata observations, not proof of backup restorability or production readiness. Historical operator installation source `302a37c9419425befad23294786cda35c36ae3fd` has 82 migrations; candidate has 90 (eight additive). #297 adds an explicit disposable two-image upgrade rehearsal before operator changes. Require exact old/new source provenance, original ledger preserved, eight allowed migrations only, four new tables, old admin/settings/APP_KEY/storage/Redis preserved, independent inspection, migration no-op and current native role smoke. Actual operator backup/restore, snapshot, read-only baseline inventory, target filesystem/permissions/egress, GUI staging acceptance, notification approvals and release gates remain open. No automatic deployment or schema rollback.
+
+## 2026-11-30 — F02 residual acceptance cross-reference
+
+See [F02 MASTER acceptance audit](F02_MASTER_ACCEPTANCE.md) for the current requirement matrix, accepted protocol evidence through #332 and open gates. Earlier tables above are historical checkpoints; the audit does not close G2/G3 or authorize a release.

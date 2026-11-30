@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-30 — Explicit FTPS accepted; MASTER F02 residual audit (STEPS 336.S–337.A)
+
+- #332 exact head `c1c2136f40ec830b5330d96ed1b3daf27d486039` accepted 5/5 in run 46416773871; merged `a56f7b1cb1a4c6ca521d2cca62fc20c867d87fba`, identical tree `1312c997e6178362fc98ba5fd6f0ba5de62722f0`; #331 closed. Job 141841370681 emitted FTPS TLS policy/upload/Horizon/replay, and FTP/SFTP regressions; PHP 2137 passed/10295 assertions/8 skipped, Vitest 451/451. No independent review, runtime or VM changes.
+- #333 candidate: [F02 MASTER acceptance audit](F02_MASTER_ACCEPTANCE.md) maps all ten requirements and remaining gates. Local Presence permits eligible prior-file reuse and does not prove upload completion; strict receipt remains separate. Wizard and activation warning improvements only; frontend tests added, runtime/defaults unchanged. Exact-head CI required. Next review strict handoff/freshness decisions and audit existing F04/F03 before Local Presence event design. No release approval, no deployment, main unchanged; #196/#105/#113/#272 remain open.
+
 ## 2026-11-30 — FTP accepted; explicit FTPS candidate (STEPS 336.N–P)
 
 - #330 exact head `1e8044c24a93639601d73cb068758f3f7e410703` accepted 5/5 in run 46406984376; merged `3e0bcf1e15577a0dba51ec3619796d8094e6e7c5`, identical tree `a3dd332e9079f6a01f7924d00ad759e7d033eca8`; #329 closed. Job 141807776249 emitted real FTP upload, Horizon and replay markers; own binary STOR/RNTO/RETR, virtual home isolation, denied anonymous/wrong credentials, unchanged bytes and cleanup passed. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. No independent review, runtime or VM changes.

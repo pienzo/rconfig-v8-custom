@@ -21,6 +21,17 @@ const inputFor = (wrapper, label) => wrapper.findAll("label")
 const buttonFor = (wrapper, label) => wrapper.findAll("button").find(button => button.text() === label);
 
 describe("Local Presence wizard form", () => {
+    it("explains observation age, repeated files and incomplete transfer evidence", async () => {
+        const wrapper = mountForm();
+        expect(wrapper.text()).toContain("Maximum age is measured at observation time");
+        expect(wrapper.text()).toContain("The same eligible file may satisfy successive checks, even with an age limit");
+        expect(wrapper.text()).toContain("stability does not prove transfer completion");
+        await inputFor(wrapper, "Maximum age").setValue("600");
+        expect(wrapper.text()).toContain("The same eligible file may satisfy successive checks, even with an age limit");
+        expect(wrapper.emitted("save")).toBeUndefined();
+        wrapper.unmount();
+    });
+
     it("validates without emitting an invalid save", async () => {
         const wrapper = mountForm();
         await buttonFor(wrapper, "Save inactive rule").trigger("click");

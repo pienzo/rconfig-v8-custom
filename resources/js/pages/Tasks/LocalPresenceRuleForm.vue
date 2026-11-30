@@ -83,7 +83,8 @@ function save() {
                             class="mt-1 block w-full rounded border bg-background p-2" />
                     </label>
                 </div>
-                <p class="text-xs text-muted-foreground">Leave maximum age blank to omit freshness filtering; leave quiet period blank to omit stability sampling. A present file is metadata evidence only.</p>
+                <p class="text-xs text-muted-foreground">Maximum age is measured at observation time. Leave it blank to omit age filtering. Leave quiet period blank to omit stability sampling.</p>
+                <p class="rounded border bg-muted p-3 text-sm text-foreground">The same eligible file may satisfy successive checks, even with an age limit. An unchanged file or an open, paused upload may appear present; stability does not prove transfer completion. A present file is metadata evidence only, not a verified receipt.</p>
             </fieldset>
             <p class="rounded border bg-muted p-3 text-sm text-foreground">New rules are saved inactive. Scheduled checks and Verify Now require separate operator approval.</p>
             </div>
