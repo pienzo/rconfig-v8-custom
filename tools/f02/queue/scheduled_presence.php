@@ -271,7 +271,7 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17', '18'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17', '18', '19'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
@@ -279,8 +279,10 @@ $sftpDeadline = $mode === '15';
 $sftpLive = $mode === '16';
 $sftpEligibility = $mode === '17';
 $sftpIsolation = $mode === '18';
+$ftp = $mode === '19';
 $sftpRewrite = $mode === '14' || $sftpDeadline || $sftpLive;
 $sftp = $mode === '12' || $sftpAbort || $sftpRewrite || $sftpEligibility || $sftpIsolation;
+$protocolArrival = $sftp || $ftp;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
 $load = $mode === '1' || $mixedLoad;
@@ -417,7 +419,29 @@ try {
         presenceCheck($writer->isRunning(), 'owned SFTP client container remains running');
         echo $marker . "\n";
     };
-    if ($sftp) {
+    if ($ftp) {
+        $writer = new Process([
+            'docker', 'run', '--rm', '--network', 'none',
+            '--user', fileowner($fixture) . ':' . filegroup($fixture),
+            '--mount', 'type=bind,src=' . $fixture . ',dst=/incoming',
+            '--env', 'F02_PRESENCE_DISPOSABLE=1',
+            'rconfig-f02-ftp-ci',
+        ], $root, null, null, 60);
+        $writer->run();
+        if (! $writer->isSuccessful()) {
+            foreach (explode("\n", $writer->getErrorOutput()) as $diagnostic) {
+                if (preg_match('/\AF02_FTP_FAILURE stage=[a-z_]+ type=[A-Za-z_]+\z/', $diagnostic) === 1) {
+                    fwrite(STDERR, $diagnostic . "\n");
+                }
+            }
+        }
+        presenceCheck($writer->isSuccessful() && in_array('F02_LOCAL_PRESENCE_REAL_FTP_UPLOAD_OK (SYNTHETIC_ONLY)', explode("\n", trim($writer->getOutput())), true), 'actual FTP arrival and access isolation');
+        presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
+            && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
+            && ! file_exists($folders[1] . '/backup_upload.part')
+            && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact FTP arrivals and partial isolation');
+        echo "F02_LOCAL_PRESENCE_REAL_FTP_UPLOAD_OK (SYNTHETIC_ONLY)\n";
+    } elseif ($sftp) {
         if ($sftpIsolation) {
             $isolated = new Process([
                 'docker', 'run', '--rm', '--network', 'none',
@@ -474,7 +498,7 @@ try {
     }
     foreach ($load || $sftpEligibility ? $folders : [1 => $folders[1]] as $index => $folder) {
         $files[$index] = $folder . '/backup_final.cfg';
-        if (! $sftp) {
+        if (! $protocolArrival) {
             presenceCheck(file_put_contents($files[$index], $bytes) === strlen($bytes), 'synthetic file');
         }
         if ($load) {
@@ -855,7 +879,15 @@ try {
         $expectedBytes = $sftpDeadline ? $bytes . "updated\nagain\n" : ($sftpRewrite ? $bytes . "updated\n" : $bytes);
         presenceCheck(file_get_contents($file) === $expectedBytes, 'no matching file mutation');
     }
-    if ($sftpEligibility) {
+    if ($ftp) {
+        presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
+            && ! file_exists($folders[2] . '/backup_final.cfg')
+            && $runs[1]->fresh()->status === 'present'
+            && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
+            && $runs[2]->fresh()->status === 'absent'
+            && $runs[2]->fresh()->reason === 'no_matching_file', 'FTP metadata-only outcomes and unchanged partial');
+        echo "F02_LOCAL_PRESENCE_REAL_FTP_HORIZON_OK (METADATA_ONLY)\n";
+    } elseif ($sftpEligibility) {
         echo "F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_INTEGRITY_OK (METADATA_ONLY)\n";
     } elseif ($sftp) {
         presenceCheck(file_get_contents($folders[2] . '/backup_upload.part') === $bytes
@@ -995,7 +1027,7 @@ try {
                 }
             }
         }
-        if ($sftp && is_file($folder . '/backup_upload.part')) {
+        if ($protocolArrival && is_file($folder . '/backup_upload.part')) {
             unlink($folder . '/backup_upload.part');
         }
         if (is_dir($folder)) {
