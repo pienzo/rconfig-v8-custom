@@ -172,6 +172,7 @@ onBeforeUnmount(() => {
     <section aria-label="Local presence rules" class="rounded-md border p-4 text-left text-foreground">
         <h3 class="text-lg font-semibold">Local backup presence rules</h3>
         <p class="mt-1 text-sm text-muted-foreground">Metadata presence only. A present file is not a verified backup or receipt. Create new rules using New Task.</p>
+        <p class="mt-2 text-sm text-muted-foreground">The same eligible file may satisfy successive checks. Age is measured at observation time; stability does not prove transfer completion.</p>
         <p class="mt-2 text-sm text-muted-foreground">Scheduled activation: {{ activationAvailable ? "Approved" : "Not approved" }} · Verify Now: {{ manualAvailable ? "Approved" : "Not approved" }} (configuration only).</p>
         <button type="button" class="mt-3 rounded border px-3 py-1 text-sm" :disabled="busy || loading || !!editing || !!confirmation"
             @click="load(page)">Refresh rules</button>
@@ -206,6 +207,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="confirmation?.rule.id === row.id" class="mt-3 space-y-2 rounded border bg-muted p-3" role="group" aria-label="Confirm rule change">
                     <p>{{ confirmation.action === "delete" ? "Delete this never-activated rule and its linked task?" : confirmation.action === "enable" ? "Activate future scheduled metadata checks? Confirm operator approval and invalidate any manual diagnostic." : "Suspend future scheduled checks? Pending observations may prevent this change." }}</p>
+                    <p v-if="confirmation.action === 'enable'" class="text-sm">Activation does not require a new file for each occurrence and does not verify upload completion.</p>
                     <button type="button" class="mr-2 rounded border bg-background px-3 py-1" :disabled="busy" @click="confirmation = null">Cancel</button>
                     <button type="button" class="rounded bg-blue-700 px-3 py-1 text-white" :disabled="busy" @click="confirmChange">Confirm {{ confirmation.action === "enable" ? "activation" : confirmation.action === "disable" ? "suspension" : "deletion" }}</button>
                 </div>

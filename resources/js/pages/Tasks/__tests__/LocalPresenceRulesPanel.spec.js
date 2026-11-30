@@ -53,6 +53,8 @@ describe("Local Presence rule management", () => {
         const wrapper = await start(true);
         await findButton(row(wrapper, "Synthetic draft"), "Activate").trigger("click");
         expect(axios.patch).not.toHaveBeenCalled();
+        expect(wrapper.text()).toContain("The same eligible file may satisfy successive checks");
+        expect(wrapper.get('[aria-label="Confirm rule change"]').text()).toContain("Activation does not require a new file for each occurrence and does not verify upload completion");
         await findButton(wrapper, "Confirm activation").trigger("click");
         await flushPromises();
         expect(axios.patch).toHaveBeenCalledExactlyOnceWith(base + "/11/activation", { enabled: true });
