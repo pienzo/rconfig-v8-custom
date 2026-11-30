@@ -465,6 +465,14 @@ jobs:
           }
           docker image inspect rconfig-f02-sftp-ci >/dev/null
           docker build -t rconfig-f02-ftp-ci tests/staging/f02-ftp
+          run_presence_probe 20 | tee "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_FTPS_TLS_POLICY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_REAL_FTPS_UPLOAD_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_REAL_FTPS_HORIZON_OK (METADATA_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_PRESENCE_DURABLE_SCHEDULE_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_PRESENCE_REAL_HORIZON_MIXED_OUTCOMES_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_PRESENCE_TERMINAL_REPLAY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          test -z "$(ls -A "$fixture")"
           run_presence_probe 19 | tee "$RUNNER_TEMP/f02-presence-horizon.log"
           grep -Fxq 'F02_LOCAL_PRESENCE_REAL_FTP_UPLOAD_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
           grep -Fxq 'F02_LOCAL_PRESENCE_REAL_FTP_HORIZON_OK (METADATA_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"

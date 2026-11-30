@@ -271,7 +271,7 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17', '18', '19'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17', '18', '19', '20'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
@@ -279,7 +279,8 @@ $sftpDeadline = $mode === '15';
 $sftpLive = $mode === '16';
 $sftpEligibility = $mode === '17';
 $sftpIsolation = $mode === '18';
-$ftp = $mode === '19';
+$ftps = $mode === '20';
+$ftp = $mode === '19' || $ftps;
 $sftpRewrite = $mode === '14' || $sftpDeadline || $sftpLive;
 $sftp = $mode === '12' || $sftpAbort || $sftpRewrite || $sftpEligibility || $sftpIsolation;
 $protocolArrival = $sftp || $ftp;
@@ -425,6 +426,7 @@ try {
             '--user', fileowner($fixture) . ':' . filegroup($fixture),
             '--mount', 'type=bind,src=' . $fixture . ',dst=/incoming',
             '--env', 'F02_PRESENCE_DISPOSABLE=1',
+            '--env', 'F02_FTP_MODE=' . ($ftps ? 'ftps' : 'ftp'),
             'rconfig-f02-ftp-ci',
         ], $root, null, null, 60);
         $writer->run();
@@ -435,12 +437,18 @@ try {
                 }
             }
         }
-        presenceCheck($writer->isSuccessful() && in_array('F02_LOCAL_PRESENCE_REAL_FTP_UPLOAD_OK (SYNTHETIC_ONLY)', explode("\n", trim($writer->getOutput())), true), 'actual FTP arrival and access isolation');
+        $uploadMarker = $ftps ? 'F02_LOCAL_PRESENCE_REAL_FTPS_UPLOAD_OK (SYNTHETIC_ONLY)' : 'F02_LOCAL_PRESENCE_REAL_FTP_UPLOAD_OK (SYNTHETIC_ONLY)';
+        $ftpMarkers = explode("\n", trim($writer->getOutput()));
+        presenceCheck($writer->isSuccessful() && in_array($uploadMarker, $ftpMarkers, true), 'actual FTP or FTPS arrival and access isolation');
+        if ($ftps) {
+            presenceCheck(in_array('F02_LOCAL_PRESENCE_FTPS_TLS_POLICY_OK (SYNTHETIC_ONLY)', $ftpMarkers, true), 'actual FTPS certificate and data policy');
+            echo "F02_LOCAL_PRESENCE_FTPS_TLS_POLICY_OK (SYNTHETIC_ONLY)\n";
+        }
         presenceCheck(file_get_contents($folders[1] . '/backup_final.cfg') === $bytes
             && file_get_contents($folders[2] . '/backup_upload.part') === $bytes
             && ! file_exists($folders[1] . '/backup_upload.part')
             && ! file_exists($folders[2] . '/backup_final.cfg'), 'exact FTP arrivals and partial isolation');
-        echo "F02_LOCAL_PRESENCE_REAL_FTP_UPLOAD_OK (SYNTHETIC_ONLY)\n";
+        echo $uploadMarker . "\n";
     } elseif ($sftp) {
         if ($sftpIsolation) {
             $isolated = new Process([
@@ -886,7 +894,7 @@ try {
             && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
             && $runs[2]->fresh()->status === 'absent'
             && $runs[2]->fresh()->reason === 'no_matching_file', 'FTP metadata-only outcomes and unchanged partial');
-        echo "F02_LOCAL_PRESENCE_REAL_FTP_HORIZON_OK (METADATA_ONLY)\n";
+        echo $ftps ? "F02_LOCAL_PRESENCE_REAL_FTPS_HORIZON_OK (METADATA_ONLY)\n" : "F02_LOCAL_PRESENCE_REAL_FTP_HORIZON_OK (METADATA_ONLY)\n";
     } elseif ($sftpEligibility) {
         echo "F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_INTEGRITY_OK (METADATA_ONLY)\n";
     } elseif ($sftp) {
