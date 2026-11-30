@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-30 — SFTP eligibility accepted; distinct uploader candidate (STEPS 336.A–C)
+
+- #326 exact head `a028251c92553c07b7d6d360b8bda93849de1b8a` accepted 6/6 across runs 46324131677/46324131697; merged `736fe31eed04ec09dd5e4a925c4dfbb34270c63c`, identical tree `13ba95929d22c82f3422a3022f1ff4519404eb51`; #325 closed. Job 141538865580 emitted actual SFTP eligibility upload, pending, terminal and integrity/replay markers: fresh exact 8-byte minimum PRESENT; empty/undersized/stale/future ABSENT/no_eligible_file; unchanged bytes/mtime. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. No independent review, runtime or VM changes.
+- #327 candidate: two distinct SFTP identities, generated keys, separate chroots with only their device directory mounted, explicit wrong-key and cross-jail list/read/write/delete rejection, own upload/read, restored synthetic directory modes, real Horizon presence vs .part absence and no receipts/notifications. Fixture-level server isolation, not application account management or deployed server attestation. Exact-head CI required. FTP/FTPS and independent review remain open; main unchanged; no deployment or release approval.
+
 ## 2026-11-30 — Same-handle SFTP accepted; eligibility candidate (STEPS 335.V–X)
 
 - #324 exact head `c29b8e141f4b2413813a059606168df6f4334d46` accepted 6/6 across runs 46319267156/46319267243; merged `9f660e8c21d441ab57206cc78db83470377d615f`, identical tree `7e76b51ab404d180f393b9a4182cb7da179ed7f8`; #323 closed. Job 141523334775 emitted open handle ready 22:48:08 UTC, append 22:49:03, reset 22:50:03, PRESENT before CLOSE 22:51:02 and FSTAT/CLOSE acknowledgement 22:51:03; terminal replay and fixture cleanup passed. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. Metadata-only, no independent review, runtime or VM changes.
