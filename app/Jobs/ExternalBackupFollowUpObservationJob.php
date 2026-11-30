@@ -104,6 +104,16 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                 }
 
                 $evidence = $digest->inspect($rule, $candidate);
+                $verifiedAt = CarbonImmutable::now('UTC')->startOfSecond();
+                if ($verifiedAt->greaterThanOrEqualTo($deadline)) {
+                    $runStates->expire($run->id, $verifiedAt, 'deadline_elapsed', $filename);
+
+                    return;
+                }
+                if ($verifiedAt->lessThan($now)) {
+                    throw new RuntimeException('F02 clock moved backwards during verification.');
+                }
+
                 $reason = 'requires_safe_open';
                 $wait = false;
 
@@ -115,7 +125,17 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                     $runStates->recordPending($run->id, $now, $reason, $filename);
 
                     try {
-                        $receipts->accept($run->id, $now, $filename, $evidence);
+                        $acceptedAt = CarbonImmutable::now('UTC')->startOfSecond();
+                        if ($acceptedAt->greaterThanOrEqualTo($deadline)) {
+                            $runStates->expire($run->id, $acceptedAt, 'deadline_elapsed', $filename);
+
+                            return;
+                        }
+                        if ($acceptedAt->lessThan($verifiedAt)) {
+                            throw new DomainException('F02 clock moved backwards before receipt acceptance.');
+                        }
+
+                        $receipts->accept($run->id, $acceptedAt, $filename, $evidence);
                     } catch (DomainException|InvalidArgumentException|RuntimeException) {
                         // Refusal must never be converted into SUCCESS.
                         // Leave pending for the deadline sweeper to fail.
@@ -126,6 +146,13 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
             }
         } catch (InvalidArgumentException|RuntimeException) {
             $reason = 'access';
+        }
+
+        $finishedAt = CarbonImmutable::now('UTC')->startOfSecond();
+        if ($finishedAt->greaterThanOrEqualTo($deadline)) {
+            $runStates->expire($run->id, $finishedAt, $reason, $filename);
+
+            return;
         }
 
         $runStates->recordPending($run->id, $now, $reason, $filename);
