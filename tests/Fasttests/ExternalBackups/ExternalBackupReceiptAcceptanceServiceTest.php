@@ -10,6 +10,8 @@ use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
 use App\Services\ExternalBackups\ExternalBackupReceiptTokenFactory;
 use App\Services\ExternalBackups\ExternalBackupRunStateService;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
     $this->beginTransaction();
@@ -48,6 +50,7 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    CarbonImmutable::setTestNow();
     config()->set('external-backups.receipt_acceptance_enabled', false);
     config()->set('external-backups.finalization_approved', false);
     config()->set('external-backups.receipt_hmac_key', '');
@@ -63,6 +66,8 @@ function f02SyntheticCandidate(
     $run = $claimer->claim($ruleId, $scheduled);
     $states->recordPending($run->id, $scheduled->addSeconds(10), 'unstable', 'backup_20261123.cfg');
     $states->recordPending($run->id, $scheduled->addSeconds(13), 'requires_safe_open', 'backup_20261123.cfg');
+
+    CarbonImmutable::setTestNow($scheduled->addSeconds(14));
 
     return $run->fresh();
 }
@@ -220,4 +225,70 @@ test('F02 pause prevents accepting an otherwise eligible candidate', function ()
     ))->toThrow(DomainException::class);
 
     expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('F02 receipt transaction fences elapsed time at real SQL boundaries', function (string $boundary, int $offset, bool $allowed) {
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $requested = $this->scheduled->addSeconds(14);
+    $changedAt = $this->scheduled->addSeconds(120 + $offset);
+    $before = $run->getRawOriginal();
+    $connection = DB::connection();
+    $originalDispatcher = $connection->getEventDispatcher();
+    expect($originalDispatcher)->not->toBeNull();
+    $dispatcher = clone $originalDispatcher;
+    $hit = false;
+    $dispatcher->listen(QueryExecuted::class, static function (QueryExecuted $event) use ($boundary, $changedAt, &$hit): void {
+        $sql = strtolower($event->sql);
+        $matches = match ($boundary) {
+            'lock' => str_contains($sql, 'external_backup_check_runs') && str_contains($sql, 'for update'),
+            'insert' => str_contains($sql, 'insert into') && str_contains($sql, 'external_backup_file_receipts'),
+            'update' => str_contains($sql, 'update ') && str_contains($sql, 'external_backup_check_runs'),
+        };
+        if (! $hit && $matches) {
+            $hit = true;
+            CarbonImmutable::setTestNow($changedAt);
+        }
+    });
+    $connection->setEventDispatcher($dispatcher);
+    try {
+        if ($allowed) {
+            $saved = $this->acceptance->accept($run->id, $requested, 'backup_20261123.cfg', $this->evidence);
+            expect($saved->status)->toBe('success');
+            expect($saved->getRawOriginal('last_observed_at_utc'))->toBe($changedAt->format('Y-m-d H:i:s'));
+            expect($saved->receipt()->firstOrFail()->getRawOriginal('accepted_at_utc'))->toBe($changedAt->format('Y-m-d H:i:s'));
+        } else {
+            expect(fn () => $this->acceptance->accept(
+                $run->id, $requested, 'backup_20261123.cfg', $this->evidence
+            ))->toThrow(DomainException::class, 'receipt transaction is outside');
+        }
+        expect($hit)->toBeTrue();
+    } finally {
+        $connection->setEventDispatcher($originalDispatcher);
+    }
+
+    expect(ExternalBackupFileReceipt::count())->toBe($allowed ? 1 : 0);
+    if (! $allowed) {
+        expect($run->fresh()->getRawOriginal())->toBe($before);
+    }
+})->with([
+    'lock returns just before deadline' => ['lock', -1, true],
+    'lock returns at deadline' => ['lock', 0, false],
+    'lock returns after deadline' => ['lock', 1, false],
+    'clock moves backwards after lock' => ['lock', -107, false],
+    'receipt insert crosses deadline' => ['insert', 0, false],
+    'run update crosses deadline' => ['update', 1, false],
+]);
+
+test('F02 matching terminal replay remains immutable after the transaction deadline', function () {
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $saved = $this->acceptance->accept($run->id, $this->scheduled->addSeconds(14), 'backup_20261123.cfg', $this->evidence);
+    $before = $saved->getRawOriginal();
+    $receipt = $saved->receipt()->firstOrFail()->getRawOriginal();
+    $late = $this->scheduled->addSeconds(121);
+    CarbonImmutable::setTestNow($late);
+
+    $repeat = $this->acceptance->accept($run->id, $late, 'backup_20261123.cfg', $this->evidence);
+    expect($repeat->getRawOriginal())->toBe($before);
+    expect($repeat->receipt()->firstOrFail()->getRawOriginal())->toBe($receipt);
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
