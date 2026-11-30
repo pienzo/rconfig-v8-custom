@@ -429,6 +429,14 @@ try {
                 (string) fileowner($fixture), (string) filegroup($fixture),
             ], $root, null, null, 60);
             $isolated->run();
+            if (! $isolated->isSuccessful()) {
+                // Emit only bounded fixture stage diagnostics, never raw SSH output.
+                foreach (explode("\n", $isolated->getErrorOutput()) as $diagnostic) {
+                    if (preg_match('/\AF02_SFTP_ISOLATION_FAILURE stage=[a-z_]+ line=[0-9]+\z/', $diagnostic) === 1) {
+                        fwrite(STDERR, $diagnostic . "\n");
+                    }
+                }
+            }
             presenceCheck($isolated->isSuccessful() && in_array('F02_LOCAL_PRESENCE_SFTP_DISTINCT_JAILS_OK (SYNTHETIC_ONLY)', explode("\n", trim($isolated->getOutput())), true), 'actual SFTP identity isolation');
             foreach ($folders as $folder) {
                 clearstatcache(true, $folder);
