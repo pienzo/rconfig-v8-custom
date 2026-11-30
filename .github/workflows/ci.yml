@@ -464,6 +464,14 @@ jobs:
               php "${2:-tools/f02/queue/scheduled_presence.php}"
           }
           docker image inspect rconfig-f02-sftp-ci >/dev/null
+          run_presence_probe 17 | tee "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_UPLOAD_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_PENDING_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_OUTCOMES_OK (METADATA_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_INTEGRITY_OK (METADATA_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_PRESENCE_DURABLE_SCHEDULE_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          grep -Fxq 'F02_PRESENCE_TERMINAL_REPLAY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
+          test -z "$(ls -A "$fixture")"
           run_presence_probe 16 | tee "$RUNNER_TEMP/f02-presence-horizon.log"
           grep -Fxq 'F02_LOCAL_PRESENCE_SFTP_OPEN_READY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"
           grep -Fxq 'F02_LOCAL_PRESENCE_SFTP_OPEN_APPEND_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-presence-horizon.log"

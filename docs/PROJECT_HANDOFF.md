@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-30 — Same-handle SFTP accepted; eligibility candidate (STEPS 335.V–X)
+
+- #324 exact head `c29b8e141f4b2413813a059606168df6f4334d46` accepted 6/6 across runs 46319267156/46319267243; merged `9f660e8c21d441ab57206cc78db83470377d615f`, identical tree `7e76b51ab404d180f393b9a4182cb7da179ed7f8`; #323 closed. Job 141523334775 emitted open handle ready 22:48:08 UTC, append 22:49:03, reset 22:50:03, PRESENT before CLOSE 22:51:02 and FSTAT/CLOSE acknowledgement 22:51:03; terminal replay and fixture cleanup passed. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. Metadata-only, no independent review, runtime or VM changes.
+- #325 candidate: one real SFTP fixture with five mapped devices and explicit minimum 8 bytes/maximum age 600 seconds. Fresh exact threshold versus empty, undersized, stale and future mtime (SFTP preserved timestamp), real scheduled pending and terminal evidence, unchanged bytes/mtime, no receipt/notifications, replay and cleanup. Exact-head CI required. FTP/FTPS and distinct uploader identities remain open. No deployment or release approval; main unchanged.
+
 ## 2026-11-29 — SFTP stability deadline accepted; same-handle candidate (STEPS 335.Q–S)
 
 - #322 exact head `de8eb86e0ee0052dc014ed9af8fb7646eaef9ffd` accepted 6/6 across runs 46313339485/46313339798; merged `65387c110f005167df61fe061b6f0f6253e23211`, identical tree `71b521748e424bb163ae1b9e781599cf54dbb71a`; #321 closed. Job 141504502160 emitted first and second SFTP rewrites and resets, final-minute pending evidence, ABSENT/stability_deadline_elapsed while file remains, integrity and replay. PHP 2137 passed/10295 assertions/8 skipped; Vitest 451/451. No independent review, runtime or VM changes.
