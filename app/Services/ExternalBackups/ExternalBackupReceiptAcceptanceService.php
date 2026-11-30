@@ -28,6 +28,12 @@ final class ExternalBackupReceiptAcceptanceService
             throw new DomainException('F02 verified receipt acceptance is disabled.');
         }
 
+        // Activation approval must still be present when a worker claims a
+        // receipt; an already-enabled rule is not an approval substitute.
+        if (config('external-backups.finalization_approved', false) !== true) {
+            throw new DomainException('F02 trusted finalization is not approved.');
+        }
+
         $instant = $acceptedAt->setTimezone('UTC');
         if ($runId < 1 || $instant->microsecond !== 0 || $instant->getTimestamp() < 0) {
             throw new InvalidArgumentException('Invalid F02 receipt time or run ID.');

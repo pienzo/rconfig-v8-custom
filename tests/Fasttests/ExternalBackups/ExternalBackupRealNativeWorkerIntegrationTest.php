@@ -50,6 +50,7 @@ beforeEach(function () {
     config()->set('external-backups.runtime_enabled', true);
     config()->set('external-backups.queue_enabled', true);
     config()->set('external-backups.receipt_acceptance_enabled', true);
+    config()->set('external-backups.finalization_approved', true);
     config()->set('external-backups.receipt_hmac_key', 'base64:' . base64_encode(str_repeat('S', 32)));
     config()->set('external-backups.safe_digest_binary', $binary);
 
@@ -90,6 +91,7 @@ afterEach(function () {
         'runtime_enabled' => false,
         'queue_enabled' => false,
         'receipt_acceptance_enabled' => false,
+        'finalization_approved' => false,
         'receipt_hmac_key' => '',
         'safe_digest_binary' => '',
     ] as $key => $value) {
@@ -126,6 +128,15 @@ test('real compiled Linux verifier reaches exactly one persisted receipt and suc
 
 test('real compiled Linux verifier cannot produce success with receipt gate disabled', function () {
     config()->set('external-backups.receipt_acceptance_enabled', false);
+    f02RunWithRealNative($this->run, $this->prior, $this->instant);
+
+    expect($this->run->fresh()->status)->toBe('pending');
+    expect($this->run->fresh()->reason)->toBe('requires_safe_open');
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('real compiled Linux verifier cannot produce success after finalization approval is withdrawn', function () {
+    config()->set('external-backups.finalization_approved', false);
     f02RunWithRealNative($this->run, $this->prior, $this->instant);
 
     expect($this->run->fresh()->status)->toBe('pending');
