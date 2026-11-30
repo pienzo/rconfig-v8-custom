@@ -249,6 +249,17 @@ jobs:
         # Both subprocesses use distinct DB connections; no file receipts or backup success.
         run: F02_SYNTHETIC_CONCURRENCY=1 php tools/f02/concurrency/run.php
 
+      - name: Test F02 real MySQL receipt deadline contention (hosted only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l tools/f02/concurrency/receipt_deadline.php
+          F02_SYNTHETIC_RECEIPT_LOCK=1 MAIL_MAILER=log \
+            php tools/f02/concurrency/receipt_deadline.php | tee "$RUNNER_TEMP/f02-receipt-lock.log"
+          grep -Fxq 'F02_RECEIPT_REAL_LOCK_BEFORE_DEADLINE_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-receipt-lock.log"
+          grep -Fxq 'F02_RECEIPT_REAL_LOCK_DEADLINE_REFUSED_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-receipt-lock.log"
+          grep -Fxq 'F02_RECEIPT_REAL_LOCK_INTEGRITY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-receipt-lock.log"
+
       - name: Test F02 real MySQL Local Presence activation contention (hosted only)
         # Real service, two independent PHP connections and an outer transaction.
         # No worker, scheduler, filesystem scanner or external provider.

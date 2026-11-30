@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-30 — Strict receipt transaction clock accepted; real contention candidate (STEPS 340.D–341)
+
+- #340 exact head `ce3caeb846155e4e85b2415c884dcf6de2cfd1eb` accepted 14/14 across six workflows; merged `f8354ec3285f99f14c50db32616174f550dc3946`, identical tree `00c3f26f9d3347ea2ad0468d13761f9584e0f3a4`; #339 closed. PHP job 142172388736: 2152 passed/10392 assertions/10 skipped; separate compiled helper 5 passed/19 assertions; actual scheduled SFTP receipt retained. Vitest 452/452. No independent review or VM changes.
+- #341 candidate: reuse existing hosted MySQL 8 service (not MariaDB) for real independent connection row lock evidence via performance_schema; actual UTC with no test clock, release before/after deadline, one receipt or exact refusal and expiry, matching replay and fixture cleanup. Synthetic descriptor evidence, no publisher or new runtime logic. Exact-head CI required; MariaDB-specific contention and physical COMMIT deadline are separate gaps. Strict UTC/DST, durable retry/identity, target handoff and evidence-safe notification audit remain open. No VM/main/release changes; #196/#105/#113/#272 remain open.
+
 ## 2026-11-30 — Strict digest deadline accepted; receipt transaction clock candidate (STEPS 339.D–340)
 
 - #338 exact head `e8f024be5822bc43763e8f60a5841f7ddd77bec3` accepted 11/11 across four workflows; merged `54b80613fd8dfe06600cccbff80b12068be02540`, identical tree `f79e0201bffdea0295618d1dc62542d271d33b77`; #337 closed. PHP job 142023273077: 2145 passed/10353 assertions/10 skipped; separate compiled helper 5 passed/19 assertions; actual scheduled SFTP receipt retained. Vitest 452/452. No independent review or VM changes.
