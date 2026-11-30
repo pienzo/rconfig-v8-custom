@@ -84,7 +84,7 @@ beforeEach(function () {
 
 afterEach(function () {
     CarbonImmutable::setTestNow();
-    foreach ([$this->helper, $this->file] as $path) {
+    foreach ([$this->helper, $this->helper . '.finished', $this->file] as $path) {
         if (is_file($path)) {
             unlink($path);
         }
@@ -172,3 +172,43 @@ test('F02 follow-up cannot mark success with invalid native descriptor evidence'
     expect($this->run->fresh()->status)->toBe('pending');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
+
+test('F02 checks the actual digest completion time before creating a receipt', function (int $offset, bool $helperFails, string $status, string $reason) {
+    $marker = $this->helper . '.finished';
+    file_put_contents($this->helper, ': > ' . escapeshellarg($marker) . "\n" . ($helperFails ? "exit 1\n" : ''), FILE_APPEND);
+    $started = $this->instant->addSeconds(4);
+    $finished = $this->instant->addMinute()->addSeconds($offset);
+    CarbonImmutable::setTestNow(static function () use ($marker, $started, $finished): CarbonImmutable {
+        clearstatcache(true, $marker);
+
+        return is_file($marker) ? $finished : $started;
+    });
+
+    app()->call([new ExternalBackupFollowUpObservationJob(
+        $this->run->id, $this->prior, $this->instant->format('Y-m-d H:i:s')
+    ), 'handle']);
+
+    expect(is_file($marker))->toBeTrue();
+    $saved = $this->run->fresh();
+    expect($saved->status)->toBe($status);
+    expect($saved->reason)->toBe($reason);
+    expect($saved->getRawOriginal('last_observed_at_utc'))->toBe(($status === 'pending' ? $started : $finished)->format('Y-m-d H:i:s'));
+    expect(ExternalBackupFileReceipt::count())->toBe($status === 'success' ? 1 : 0);
+    if ($status === 'success') {
+        expect($saved->receipt()->firstOrFail()->getRawOriginal('accepted_at_utc'))->toBe($finished->format('Y-m-d H:i:s'));
+    }
+    if ($status !== 'pending') {
+        $before = $saved->getRawOriginal();
+        app()->call([new ExternalBackupFollowUpObservationJob(
+            $this->run->id, $this->prior, $this->instant->format('Y-m-d H:i:s')
+        ), 'handle']);
+        expect($this->run->fresh()->getRawOriginal())->toBe($before);
+        expect(ExternalBackupFileReceipt::count())->toBe($status === 'success' ? 1 : 0);
+    }
+})->with([
+    'one second before deadline' => [-1, false, 'success', 'verified_file_receipt'],
+    'exact deadline' => [0, false, 'failed', 'deadline_elapsed'],
+    'after deadline' => [1, false, 'failed', 'deadline_elapsed'],
+    'helper failure after deadline' => [1, true, 'failed', 'access'],
+    'clock moves backwards' => [-60, false, 'pending', 'access'],
+]);

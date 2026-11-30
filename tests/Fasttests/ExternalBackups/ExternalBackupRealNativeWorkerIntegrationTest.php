@@ -155,3 +155,38 @@ test('replacing the observed file with an untrusted symlink cannot produce succe
     expect($this->run->fresh()->status)->toBe('pending');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
+
+test('real compiled Linux verifier finishing at deadline cannot create a receipt', function () {
+    $binary = (string) config('external-backups.safe_digest_binary');
+    $wrapper = tempnam(sys_get_temp_dir(), 'f02-deadline-');
+    $marker = $wrapper . '.finished';
+    try {
+        file_put_contents($wrapper, "#!/bin/sh\n" . escapeshellarg($binary) . ' "$@" || exit $?' . "\n: > " . escapeshellarg($marker) . "\n");
+        chmod($wrapper, 0700);
+        config()->set('external-backups.safe_digest_binary', $wrapper);
+        $started = $this->instant->addSeconds(4);
+        $finished = $this->instant->addMinute();
+        CarbonImmutable::setTestNow(static function () use ($marker, $started, $finished): CarbonImmutable {
+            clearstatcache(true, $marker);
+
+            return is_file($marker) ? $finished : $started;
+        });
+
+        app()->call([new ExternalBackupFollowUpObservationJob(
+            $this->run->id, $this->prior, $this->instant->format('Y-m-d H:i:s')
+        ), 'handle']);
+
+        expect(is_file($marker))->toBeTrue();
+        $saved = $this->run->fresh();
+        expect($saved->status)->toBe('failed');
+        expect($saved->reason)->toBe('deadline_elapsed');
+        expect($saved->getRawOriginal('last_observed_at_utc'))->toBe($finished->format('Y-m-d H:i:s'));
+        expect(ExternalBackupFileReceipt::count())->toBe(0);
+    } finally {
+        foreach ([$marker, $wrapper] as $path) {
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
+    }
+});
