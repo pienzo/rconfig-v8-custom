@@ -271,15 +271,16 @@ if (getenv('GITHUB_ACTIONS') !== 'true' || getenv('RUNNER_ENVIRONMENT') !== 'git
 }
 
 $mode = getenv('F02_PRESENCE_LOAD');
-if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17'], true)) {
+if ($mode !== false && ! in_array($mode, ['0', '1', '2', '3', '4', '5', '6', '9', '12', '13', '14', '15', '16', '17', '18'], true)) {
     exit(2);
 }
 $sftpAbort = $mode === '13';
 $sftpDeadline = $mode === '15';
 $sftpLive = $mode === '16';
 $sftpEligibility = $mode === '17';
+$sftpIsolation = $mode === '18';
 $sftpRewrite = $mode === '14' || $sftpDeadline || $sftpLive;
-$sftp = $mode === '12' || $sftpAbort || $sftpRewrite || $sftpEligibility;
+$sftp = $mode === '12' || $sftpAbort || $sftpRewrite || $sftpEligibility || $sftpIsolation;
 $mixedLoad = $mode === '9';
 $manual = $mode === '6' || $mixedLoad;
 $load = $mode === '1' || $mixedLoad;
@@ -417,7 +418,33 @@ try {
         echo $marker . "\n";
     };
     if ($sftp) {
-        if ($sftpEligibility) {
+        if ($sftpIsolation) {
+            $isolated = new Process([
+                'docker', 'run', '--rm', '--network', 'none',
+                '--mount', 'type=bind,src=' . $folders[1] . ',dst=/sandbox/jails/presencea/incoming',
+                '--mount', 'type=bind,src=' . $folders[2] . ',dst=/sandbox/jails/presenceb/incoming',
+                '--mount', 'type=bind,src=' . $root . '/tests/staging/f02-sftp/presence-isolation.sh,dst=/probe.sh,readonly',
+                '--env', 'F02_PRESENCE_DISPOSABLE=1',
+                '--entrypoint', '/bin/bash', 'rconfig-f02-sftp-ci', '/probe.sh',
+                (string) fileowner($fixture), (string) filegroup($fixture),
+            ], $root, null, null, 60);
+            $isolated->run();
+            if (! $isolated->isSuccessful()) {
+                // Emit only bounded fixture stage diagnostics, never raw SSH output.
+                foreach (explode("\n", $isolated->getErrorOutput()) as $diagnostic) {
+                    if (preg_match('/\AF02_SFTP_ISOLATION_FAILURE stage=[a-z_]+ line=[0-9]+\z/', $diagnostic) === 1) {
+                        fwrite(STDERR, $diagnostic . "\n");
+                    }
+                }
+            }
+            presenceCheck($isolated->isSuccessful() && in_array('F02_LOCAL_PRESENCE_SFTP_DISTINCT_JAILS_OK (SYNTHETIC_ONLY)', explode("\n", trim($isolated->getOutput())), true), 'actual SFTP identity isolation');
+            foreach ($folders as $folder) {
+                clearstatcache(true, $folder);
+                presenceCheck(fileowner($folder) === fileowner($fixture) && filegroup($folder) === filegroup($fixture)
+                    && (fileperms($folder) & 07777) === 0700, 'synthetic directory permissions restored');
+            }
+            echo "F02_LOCAL_PRESENCE_SFTP_DISTINCT_JAILS_OK (SYNTHETIC_ONLY)\n";
+        } elseif ($sftpEligibility) {
             $writeSftp('eligibility', 'F02_LOCAL_PRESENCE_SFTP_ELIGIBILITY_UPLOAD_OK (SYNTHETIC_ONLY)');
             foreach ($eligibilityBytes as $index => $expected) {
                 $file = $folders[$index] . '/backup_final.cfg';
@@ -854,6 +881,12 @@ try {
             } else {
                 echo "F02_LOCAL_PRESENCE_SFTP_REWRITE_STABLE_OK (METADATA_ONLY)\n";
             }
+        } elseif ($sftpIsolation) {
+            presenceCheck($runs[1]->fresh()->status === 'present'
+                && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
+                && $runs[2]->fresh()->status === 'absent'
+                && $runs[2]->fresh()->reason === 'no_matching_file', 'isolated uploader observations');
+            echo "F02_LOCAL_PRESENCE_SFTP_DISTINCT_JAILS_HORIZON_OK (METADATA_ONLY)\n";
         } elseif ($sftpAbort) {
             presenceCheck($runs[1]->fresh()->status === 'present'
                 && $runs[1]->fresh()->reason === 'stable_matching_file_observed'
