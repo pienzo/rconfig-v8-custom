@@ -43,6 +43,7 @@ beforeEach(function () {
     config()->set('external-backups.runtime_enabled', true);
     config()->set('external-backups.queue_enabled', true);
     config()->set('external-backups.receipt_acceptance_enabled', true);
+    config()->set('external-backups.finalization_approved', true);
     config()->set('external-backups.receipt_hmac_key', 'base64:' . base64_encode(str_repeat('S', 32)));
 
     $observedAt = $this->instant;
@@ -99,6 +100,7 @@ afterEach(function () {
         'runtime_enabled' => false,
         'queue_enabled' => false,
         'receipt_acceptance_enabled' => false,
+        'finalization_approved' => false,
         'receipt_hmac_key' => '',
         'safe_digest_binary' => '',
     ] as $key => $value) {
@@ -134,6 +136,15 @@ test('F02 follow-up connects two stable observations to one receipt and durable 
 
 test('F02 follow-up leaves a stable candidate PENDING while receipt gate is OFF', function () {
     config()->set('external-backups.receipt_acceptance_enabled', false);
+    f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+
+    expect($this->run->fresh()->status)->toBe('pending');
+    expect($this->run->fresh()->reason)->toBe('requires_safe_open');
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('F02 follow-up refuses receipt after finalization approval is withdrawn', function () {
+    config()->set('external-backups.finalization_approved', false);
     f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
 
     expect($this->run->fresh()->status)->toBe('pending');

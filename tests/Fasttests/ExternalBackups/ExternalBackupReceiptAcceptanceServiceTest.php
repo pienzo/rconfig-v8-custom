@@ -40,6 +40,7 @@ beforeEach(function () {
         'ctime_ns' => 789123456,
     ];
     config()->set('external-backups.receipt_acceptance_enabled', true);
+    config()->set('external-backups.finalization_approved', true);
     config()->set('external-backups.receipt_hmac_key', 'base64:' . base64_encode(str_repeat('T', 32)));
     $this->acceptance = new ExternalBackupReceiptAcceptanceService(new ExternalBackupReceiptTokenFactory);
     $this->states = new ExternalBackupRunStateService;
@@ -48,6 +49,7 @@ beforeEach(function () {
 
 afterEach(function () {
     config()->set('external-backups.receipt_acceptance_enabled', false);
+    config()->set('external-backups.finalization_approved', false);
     config()->set('external-backups.receipt_hmac_key', '');
     $this->rollBackTransaction();
 });
@@ -107,6 +109,35 @@ test('F02 receipt remains disabled unless explicitly enabled', function () {
 
     expect($run->fresh()->status)->toBe('pending');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('F02 requires explicit boolean finalization approval at receipt acceptance', function () {
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $before = $run->getRawOriginal();
+    foreach ([false, null, 'true', 1] as $approval) {
+        config()->set('external-backups.finalization_approved', $approval);
+        expect(fn () => $this->acceptance->accept(
+            $run->id, $this->scheduled->addSeconds(14), 'backup_20261123.cfg', $this->evidence
+        ))->toThrow(DomainException::class, 'finalization is not approved');
+        expect($run->fresh()->getRawOriginal())->toBe($before);
+        expect(ExternalBackupFileReceipt::count())->toBe(0);
+    }
+});
+
+test('F02 withdrawal of finalization approval does not rewrite an existing receipt or SUCCESS', function () {
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $when = $this->scheduled->addSeconds(14);
+    $success = $this->acceptance->accept($run->id, $when, 'backup_20261123.cfg', $this->evidence);
+    $before = $success->getRawOriginal();
+    $receipt = $success->receipt()->firstOrFail()->getRawOriginal();
+    config()->set('external-backups.finalization_approved', false);
+
+    expect(fn () => $this->acceptance->accept(
+        $run->id, $when->addSecond(), 'backup_20261123.cfg', $this->evidence
+    ))->toThrow(DomainException::class, 'finalization is not approved');
+    expect($run->fresh()->getRawOriginal())->toBe($before);
+    expect($run->receipt()->firstOrFail()->getRawOriginal())->toBe($receipt);
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
 
 test('F02 cannot accept a failed, early, unobserved or expired occurrence', function () {
