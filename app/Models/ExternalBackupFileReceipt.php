@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\LocalBackupPresenceUtcDateTime;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
@@ -25,7 +26,7 @@ class ExternalBackupFileReceipt extends BaseModel
     protected function casts(): array
     {
         return [
-            'accepted_at_utc' => 'datetime',
+            'accepted_at_utc' => LocalBackupPresenceUtcDateTime::class,
         ];
     }
 

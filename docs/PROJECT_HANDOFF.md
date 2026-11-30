@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-30 — Real receipt contention accepted; strict UTC persistence candidate (STEPS 341.D–342)
+
+- #342 exact head `2ca7f5b7b73dbb18c7eb21618dbeea389440f1c9` accepted 5/5, merged `ecb1a6a534cd3724079e5af80879798aee590689`, identical tree `afc8c185cb398b8cfe1c0f80a43015bb03e638f7`; #341 closed. Job 142213981930 actual MySQL 8 row wait markers 22:02:07/13 UTC: timely receipt, late refusal and cleanup; PHP 2152 passed/10392 assertions/10 skipped, compiled helper 5/19, Vitest 452/452. Not MariaDB-specific or physical COMMIT deadline evidence. No independent review or VM changes.
+- #343 candidate: reuse existing LocalBackupPresenceUtcDateTime for four strict occurrence columns and receipt accepted_at_utc. Default Eloquent casts may misinterpret UTC values as local or normalize spring gap timestamps. Regression covers actual SQL lifecycle, distinct autumn occurrences, offset normalization, nulls, UTC API serialization, receipt token privacy and replay. No schema/history rewrite, scheduler policy, flags or Local Presence behavior change. Native strict cron DST/recovery separate; exact-head CI required. #105/#196/#272 remain open; no VM/main/release changes.
+
 ## 2026-11-30 — Strict receipt transaction clock accepted; real contention candidate (STEPS 340.D–341)
 
 - #340 exact head `ce3caeb846155e4e85b2415c884dcf6de2cfd1eb` accepted 14/14 across six workflows; merged `f8354ec3285f99f14c50db32616174f550dc3946`, identical tree `00c3f26f9d3347ea2ad0468d13761f9584e0f3a4`; #339 closed. PHP job 142172388736: 2152 passed/10392 assertions/10 skipped; separate compiled helper 5 passed/19 assertions; actual scheduled SFTP receipt retained. Vitest 452/452. No independent review or VM changes.

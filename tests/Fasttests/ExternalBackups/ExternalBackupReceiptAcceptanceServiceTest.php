@@ -292,3 +292,73 @@ test('F02 matching terminal replay remains immutable after the transaction deadl
     expect($repeat->receipt()->firstOrFail()->getRawOriginal())->toBe($receipt);
     expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
+
+test('F02 receipt lifecycle preserves UTC through the spring gap and autumn fold', function (string $timezone, array $instants) {
+    $previousTimezone = date_default_timezone_get();
+    $previousAppTimezone = config('app.timezone');
+    date_default_timezone_set($timezone);
+    config(['app.timezone' => $timezone]);
+    try {
+        $ids = [];
+        foreach ($instants as $index => $value) {
+            $scheduled = CarbonImmutable::parse($value, 'UTC');
+            $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $scheduled);
+            $ids[] = $run->id;
+            $evidence = $this->evidence;
+            $evidence['mtime'] = $scheduled->getTimestamp() + 8;
+            $evidence['ctime'] = $scheduled->getTimestamp() + 8;
+            $evidence['inode'] += $index;
+            $when = $scheduled->addSeconds(14);
+            $saved = $this->acceptance->accept($run->id, $when, 'backup_20261123.cfg', $evidence)->fresh();
+            $receipt = $saved->receipt()->firstOrFail();
+            expect($saved->status)->toBe('success');
+            foreach ([
+                'scheduled_at_utc' => $scheduled,
+                'deadline_at_utc' => $scheduled->addSeconds(120),
+                'first_observed_at_utc' => $scheduled->addSeconds(10),
+                'last_observed_at_utc' => $when,
+            ] as $key => $expected) {
+                expect($saved->getRawOriginal($key))->toBe($expected->format('Y-m-d H:i:s'));
+                expect($saved->{$key}->format('Y-m-d H:i:s P'))->toBe($expected->format('Y-m-d H:i:s P'));
+                expect($saved->toArray()[$key])->toBe($expected->toISOString());
+            }
+            expect($receipt->getRawOriginal('accepted_at_utc'))->toBe($when->format('Y-m-d H:i:s'));
+            expect($receipt->accepted_at_utc->format('Y-m-d H:i:s P'))->toBe($when->format('Y-m-d H:i:s P'));
+            expect($receipt->toArray()['accepted_at_utc'])->toBe($when->toISOString());
+            expect(array_key_exists('verified_file_token', $receipt->toArray()))->toBeFalse();
+
+            $offset = $scheduled->setTimezone($timezone);
+            expect($this->claimer->claim($this->rule->id, $offset)->id)->toBe($run->id);
+            $replayed = $this->acceptance->accept($run->id, $when, 'backup_20261123.cfg', $evidence);
+            expect($replayed->getRawOriginal())->toBe($saved->getRawOriginal());
+            expect($replayed->receipt()->firstOrFail()->getRawOriginal())->toBe($receipt->getRawOriginal());
+        }
+        expect(count(array_unique($ids)))->toBe(count($instants));
+        expect(ExternalBackupFileReceipt::count())->toBe(count($instants));
+    } finally {
+        date_default_timezone_set($previousTimezone);
+        config(['app.timezone' => $previousAppTimezone]);
+    }
+})->with([
+    'Dublin spring gap' => ['Europe/Dublin', ['2026-03-29 01:30:00']],
+    'Rome spring gap' => ['Europe/Rome', ['2026-03-29 02:30:00']],
+    'Rome repeated wall minute' => ['Europe/Rome', ['2026-10-25 00:30:00', '2026-10-25 01:30:00']],
+]);
+
+test('F02 UTC casts normalize offset dates and retain null observations', function () {
+    $previousTimezone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Dublin');
+    try {
+        $run = $this->claimer->claim($this->rule->id, CarbonImmutable::parse('2026-03-29 01:30:00', 'UTC'));
+        $run->first_observed_at_utc = CarbonImmutable::parse('2026-03-29 03:30:10+02:00');
+        $run->last_observed_at_utc = null;
+        $run->save();
+        $saved = $run->fresh();
+        expect($saved->getRawOriginal('first_observed_at_utc'))->toBe('2026-03-29 01:30:10');
+        expect($saved->first_observed_at_utc->format('Y-m-d H:i:s P'))->toBe('2026-03-29 01:30:10 +00:00');
+        expect($saved->getRawOriginal('last_observed_at_utc'))->toBeNull();
+        expect($saved->last_observed_at_utc)->toBeNull();
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
+});

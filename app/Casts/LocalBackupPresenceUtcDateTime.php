@@ -9,7 +9,7 @@ use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 
 /**
- * Local Presence DATETIME columns store UTC calendar values, not application
+ * External backup and Local Presence DATETIME columns store UTC values, not application
  * wall time. Eloquent's normal datetime cast can normalize nonexistent local
  * times at DST transitions before writing an otherwise valid UTC value.
  */
@@ -36,7 +36,7 @@ final class LocalBackupPresenceUtcDateTime implements CastsAttributes
             return Carbon::instance($value)->utc();
         }
         if (! is_string($value)) {
-            throw new InvalidArgumentException('Local Presence UTC datetime must be a string or date instance.');
+            throw new InvalidArgumentException('Backup UTC datetime must be a string or date instance.');
         }
 
         return Carbon::parse($value, 'UTC')->utc();
