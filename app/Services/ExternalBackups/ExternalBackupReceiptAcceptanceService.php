@@ -78,6 +78,8 @@ final class ExternalBackupReceiptAcceptanceService
                 throw new DomainException('F02 receipt is outside its stable observation window.');
             }
 
+            $lockedAt = $this->withinDeadline($instant, $deadline);
+
             // Database unique(device_id, verified_file_token) remains decisive
             // when different workers race to claim the same physical file.
             if (ExternalBackupFileReceipt::query()
@@ -102,20 +104,39 @@ final class ExternalBackupReceiptAcceptanceService
                 throw new DomainException('F02 file identity is not fresh and stable for this occurrence.');
             }
 
+            // The request time still governs descriptor eligibility. Use the
+            // fresh decision time for the persisted receipt, not a stale request.
+            $decisionAt = $this->withinDeadline($lockedAt, $deadline);
+
             ExternalBackupFileReceipt::query()->create([
                 'check_run_id' => $run->id,
                 'device_id' => $run->device_id,
                 'verified_file_token' => $token,
-                'accepted_at_utc' => $instant->format('Y-m-d H:i:s'),
+                'accepted_at_utc' => $decisionAt->format('Y-m-d H:i:s'),
             ]);
 
             $run->status = 'success';
             $run->reason = 'verified_file_receipt';
-            $run->last_observed_at_utc = $instant->format('Y-m-d H:i:s');
+            $run->last_observed_at_utc = $decisionAt->format('Y-m-d H:i:s');
             $run->save();
 
-            return $run->refresh();
+            $saved = $run->refresh();
+            // Includes time spent waiting on the unique index and writing rows.
+            // Throw inside the transaction so both writes roll back together.
+            $this->withinDeadline($decisionAt, $deadline);
+
+            return $saved;
         }, 3);
+    }
+
+    private function withinDeadline(CarbonImmutable $notBefore, CarbonImmutable $deadline): CarbonImmutable
+    {
+        $now = CarbonImmutable::now('UTC')->startOfSecond();
+        if ($now->lessThan($notBefore) || $now->greaterThanOrEqualTo($deadline)) {
+            throw new DomainException('F02 receipt transaction is outside its deadline or clock moved backwards.');
+        }
+
+        return $now;
     }
 
     private function storedUtc(mixed $raw): CarbonImmutable

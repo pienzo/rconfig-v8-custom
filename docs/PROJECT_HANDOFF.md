@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-11-30 — Strict digest deadline accepted; receipt transaction clock candidate (STEPS 339.D–340)
+
+- #338 exact head `e8f024be5822bc43763e8f60a5841f7ddd77bec3` accepted 11/11 across four workflows; merged `54b80613fd8dfe06600cccbff80b12068be02540`, identical tree `f79e0201bffdea0295618d1dc62542d271d33b77`; #337 closed. PHP job 142023273077: 2145 passed/10353 assertions/10 skipped; separate compiled helper 5 passed/19 assertions; actual scheduled SFTP receipt retained. Vitest 452/452. No independent review or VM changes.
+- #339 candidate: strict receipt service used request time after SQL lock. Check fresh UTC after locking pending row, before receipt insert and after writes/refresh; reject deadline or backwards clock, rollback late writes together, persist fresh decision time for receipt and run. Request-time descriptor validation and terminal replay unchanged. Real SQL QueryExecuted boundary clock tests, including rollback, not actual two-connection contention. No schema/default/Local Presence changes. Exact-head CI required; actual contention, COMMIT latency, strict UTC/DST, durable retry/identity, target handoff and evidence-safe notification audit remain open. No VM/main/release changes; #196/#105/#113/#272 remain open.
+
 ## 2026-11-30 — Strict receipt finalization gate accepted; deadline candidate (STEPS 338.D–339)
 
 - #336 exact head `665e1a53861ae1c2b3b6c6a4d623165a68d0c43c` accepted 14/14 across six workflows (three jobs beyond initial inventory); merged `350e102e59fd25488d69814ade2cd5ac1693fc18`, identical tree `a19a6854b257e3dde4a4efe84972f2c1c4db44de`; #335 closed. PHP job 141980380485: 2140 passed/10319 assertions/9 skipped, separate compiled helper 4 passed/14 assertions; actual scheduled SFTP receipt markers retained. Vitest 452/452. No independent review or VM changes.
