@@ -94,3 +94,7 @@ Pinned source reviewed: `e12c927b20897b27578afda62359ba6dcedf40e7`. #334 accepte
 ### Strict atomic finalization SIGKILL R04.D (candidate #359)
 
 #358 accepted 14/14, merged `8a887d94cf08f00e30367f75fe77d6a503b40f9e`. Hosted-only probe runs the actual follow-up handler with real compiled verifier and MySQL. Test-only SQL barriers after INSERT and UPDATE before COMMIT, then postcommit; SIGKILL child only. Check baseline/cooldown rollback, fresh verification and immutable single receipt, fixture cleanup. Queue transport faked in this probe; existing real Redis/Horizon test remains required. Four mandatory markers. No production hook, schema change or deployment; exact-head CI required.
+
+### Strict bounded scheduler catch-up foundations R05.A (candidate #361)
+
+#360 accepted 5/5, merged `1e57e0aa256fdbe6def162fe64e0bc20f509eb53`. Pure bounded UTC-minute planner and internal recovery claim primitive; newly discovered expired slot records FAILED scheduler_missed_deadline with no fabricated observations or receipt. Existing rows remain unchanged. No scheduler integration or checkpoint yet; R05.B must add default-off gate, persistent cursor/revision, transactional planning/claim and outside-SQL publishing. No schema change or deployment; exact-head CI required.
