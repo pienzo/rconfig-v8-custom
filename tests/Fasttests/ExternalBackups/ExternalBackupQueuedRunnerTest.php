@@ -75,6 +75,9 @@ test('F02 scheduled first observation claims a durable pending occurrence and qu
     expect($run->status)->toBe('pending');
     expect($run->reason)->toBe('unstable');
     expect($run->device_id)->toBe($this->device->id);
+    expect($run->fresh()->stability_baseline['scan']['files'][0]['filename'])->toBe('synthetic_today.cfg');
+    expect($run->fresh()->stability_baseline['generation'])->toBe($this->instant->getTimestamp());
+    expect($run->fresh()->toArray())->not->toHaveKey('stability_baseline');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
     Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
 
@@ -88,11 +91,13 @@ test('F02 missing backup expires to durable FAILED without a receipt or SUCCESS'
     $start = new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant));
     app()->call([$start, 'handle']);
     expect(ExternalBackupCheckRun::firstOrFail()->reason)->toBe('missing');
+    expect(ExternalBackupCheckRun::firstOrFail()->stability_baseline['scan']['files'])->toBe([]);
 
     CarbonImmutable::setTestNow($this->instant->addSeconds(121));
     app()->call([new ExternalBackupExpirePendingJob, 'handle']);
 
     expect(ExternalBackupCheckRun::firstOrFail()->status)->toBe('failed');
+    expect(ExternalBackupCheckRun::firstOrFail()->stability_baseline)->toBeNull();
     expect(ExternalBackupCheckRun::firstOrFail()->reason)->toBe('missing');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
@@ -296,4 +301,22 @@ test('strict recovery refuses a saturated queue without reserving rows', functio
     Bus::shouldReceive('dispatch')->never();
     app(ExternalBackupInitialDispatch::class)->reconcile();
     expect($run->fresh()->getRawOriginal('initial_dispatch_not_before_utc'))->toBeNull();
+});
+
+test('strict initial baseline survives failure publishing its delayed follow-up', function () {
+    $file = $this->inbox . '/synthetic_durable.cfg';
+    file_put_contents($file, 'SYNTHETIC-CONTENTS');
+    touch($file, $this->instant->getTimestamp());
+    Bus::shouldReceive('dispatch')->once()->with(Mockery::on(
+        fn ($job) => $job instanceof ExternalBackupFollowUpObservationJob
+    ))->andThrow(new RuntimeException('synthetic transport unavailable'));
+
+    $start = new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant));
+    expect(fn () => app()->call([$start, 'handle']))->toThrow(RuntimeException::class, 'synthetic transport unavailable');
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    expect($run->status)->toBe('pending');
+    expect($run->getRawOriginal('last_observed_at_utc'))->toBe($this->instant->format('Y-m-d H:i:s'));
+    expect($run->stability_baseline['observed_at'])->toBe($this->instant->getTimestamp());
+    expect($run->stability_baseline['scan']['files'][0]['filename'])->toBe('synthetic_durable.cfg');
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
 });

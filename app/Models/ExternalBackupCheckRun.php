@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  */
 class ExternalBackupCheckRun extends BaseModel
 {
-    protected $hidden = ['initial_dispatch_not_before_utc'];
+    protected $hidden = ['initial_dispatch_not_before_utc', 'stability_baseline'];
     protected $fillable = [
         'rule_id',
         'device_id',
@@ -28,6 +28,7 @@ class ExternalBackupCheckRun extends BaseModel
     protected function casts(): array
     {
         return [
+            'stability_baseline' => 'array',
             'scheduled_at_utc' => LocalBackupPresenceUtcDateTime::class,
             'deadline_at_utc' => LocalBackupPresenceUtcDateTime::class,
             'first_observed_at_utc' => LocalBackupPresenceUtcDateTime::class,

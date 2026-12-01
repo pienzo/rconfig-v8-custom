@@ -417,6 +417,7 @@ jobs:
           test -z "$(ls -A "$inbox")"
           run_sftp_probe 7 8 1 1 | tee "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"
           grep -Fxq 'F02_MIXED_DEVICE_PENDING_ISOLATION_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"
+          grep -Fxq 'F02_STRICT_DURABLE_BASELINE_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"
           grep -Fxq 'F02_MIXED_DEVICE_DEADLINE_ELAPSED_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"
           grep -Fxq 'F02_MIXED_DEVICE_TERMINAL_ISOLATION_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"
           grep -Fxq 'F02_MIXED_DEVICE_REPLAY_UNCHANGED_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"

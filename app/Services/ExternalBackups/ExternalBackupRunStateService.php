@@ -32,10 +32,24 @@ final class ExternalBackupRunStateService
         return $this->transition($runId, $observedAt, $reason, $filename, false);
     }
 
-    /** Reject competing initial observations before either can publish a second baseline. */
-    public function recordInitialPending(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename = null): ExternalBackupCheckRun
+    /**
+     * Reject competing initial observations before either can publish a second baseline.
+     *
+     * @param  array<string, mixed>|null  $scan
+     */
+    public function recordInitialPending(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename = null, ?array $scan = null): ExternalBackupCheckRun
     {
-        return $this->transition($runId, $observedAt, $reason, $filename, false, true);
+        return $this->transition($runId, $observedAt, $reason, $filename, false, true, $scan);
+    }
+
+    /**
+     * Persist the next baseline in the same transaction as the observation.
+     *
+     * @param  array<string, mixed>  $scan
+     */
+    public function recordContinuingPending(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, array $scan): ExternalBackupCheckRun
+    {
+        return $this->transition($runId, $observedAt, $reason, $filename, false, false, $scan);
     }
 
     /**
@@ -47,7 +61,8 @@ final class ExternalBackupRunStateService
         return $this->transition($runId, $observedAt, $reason, $filename, true);
     }
 
-    private function transition(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, bool $terminal, bool $initialOnly = false): ExternalBackupCheckRun
+    /** @param  array<string, mixed>|null  $scan */
+    private function transition(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, bool $terminal, bool $initialOnly = false, ?array $scan = null): ExternalBackupCheckRun
     {
         $utc = $observedAt->setTimezone('UTC');
 
@@ -64,7 +79,9 @@ final class ExternalBackupRunStateService
             throw new InvalidArgumentException('Invalid external backup observation basename.');
         }
 
-        return DB::transaction(function () use ($runId, $utc, $reason, $filename, $terminal, $initialOnly): ExternalBackupCheckRun {
+        $baseline = $scan === null ? null : (new ExternalBackupObservationPolicy)->baseline($scan, $utc->getTimestamp());
+
+        return DB::transaction(function () use ($runId, $utc, $reason, $filename, $terminal, $initialOnly, $baseline): ExternalBackupCheckRun {
             $run = ExternalBackupCheckRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
 
             // Another component must never complete the receipt or success path.
@@ -107,7 +124,7 @@ final class ExternalBackupRunStateService
             }
 
             if (! $terminal && $lastAt !== null && $utc->equalTo($lastAt)) {
-                if ($run->reason !== $reason || $run->matched_filename !== $filename) {
+                if ($run->reason !== $reason || $run->matched_filename !== $filename || $run->stability_baseline != $baseline) {
                     throw new DomainException('Conflicting external backup observation at the same instant.');
                 }
 
@@ -118,6 +135,7 @@ final class ExternalBackupRunStateService
             $run->reason = $reason;
             $run->matched_filename = $filename;
             $run->last_observed_at_utc = $instant;
+            $run->stability_baseline = $baseline;
 
             if ($run->getRawOriginal('first_observed_at_utc') === null) {
                 $run->first_observed_at_utc = $instant;

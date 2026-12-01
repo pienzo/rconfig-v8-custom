@@ -155,8 +155,6 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
             return;
         }
 
-        $runStates->recordPending($run->id, $now, $reason, $filename);
-
         if ($wait && $now->addSeconds((int) $rule->quiet_seconds)->lessThan($deadline)) {
             $files = $scan['files'];
             usort($files, static fn (array $a, array $b): int => ($b['mtime'] <=> $a['mtime']) ?: strcmp($a['filename'], $b['filename']));
@@ -166,8 +164,11 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                 'files' => array_slice($files, 0, 1),
             ];
 
+            $runStates->recordContinuingPending($run->id, $now, $reason, $filename, $snapshot);
             self::dispatch($run->id, $snapshot, $now->format('Y-m-d H:i:s'))
                 ->delay(now()->addSeconds((int) $rule->quiet_seconds));
+        } else {
+            $runStates->recordPending($run->id, $now, $reason, $filename);
         }
     }
 }

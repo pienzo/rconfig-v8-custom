@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-12-01 — Strict R02 accepted; durable observation baseline R03 candidate (STEPS 345.I–346)
+
+- #350 first head 20/21 (Pint only); exact corrected head `4dcef1445af028d0e83af6de8831aaa6890eccae` accepted 21/21 across twelve workflows; merged `7040769e2b1acb36827213921a8e2a01aae0f53a`, identical tree `33017999a04d692eda4160c5624a793f54e875df`; #349 closed. PHP job 142574703487: 2168 passed/10603 assertions/10 skipped, verifier 5/19, real isolated Redis loss marker and Horizon receipt; upgrade job 142574697752: baseline/migrated/preserved/noop/roles, Vitest 452/452. No independent review or VM changes.
+- #351 candidate: nullable private JSON stability_baseline on strict runs, version 1 and UTC epoch generation, bounded allowlisted newest metadata; persisted atomically with initial/continuing observation, cleared on non-continuing/terminal transition, no fabricated legacy baseline. Same-second conflicting evidence rejected. Existing follow-up payload remains authoritative for now; SQL-backed follow-up recovery and generation-bound receipt acceptance are R04. Hosted mixed worker observes persisted baseline, SQL and mocked publication failure tests; historical upgrade allowlist 82→92. No flag, Local Presence, native, main, VM or release changes. Exact-head CI required.
+
 ## 2026-12-01 — Strict R01 accepted; initial reconciliation R02 candidate (STEPS 344.E–345)
 
 - #348 exact head `cd7d103d099306323298e6c35055d9943bece4d1` accepted 14/14 jobs across six workflows; merged `71cab9f5dfd7058ea05ec7a34539dfdecab84cd3`, identical tree `6f98290bb16b100fc542b61b76fe16203d1906d6`; #347 closed. PHP job 142335907836: 2163 passed/10577 assertions/10 skipped, separate verifier 5/19, SFTP/Horizon single/multi/mixed receipt passed; Vitest 452/452. No independent review or VM changes.
