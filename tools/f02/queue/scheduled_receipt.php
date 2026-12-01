@@ -289,6 +289,12 @@ try {
             && ExternalBackupCheckRun::where('rule_id', $rules[2]->id)->where('status', 'pending')->where('reason', 'undersized')->exists(), 'mixed initial observations');
         $success = ExternalBackupCheckRun::where('rule_id', $rules[1]->id)->sole();
         $pending = ExternalBackupCheckRun::where('rule_id', $rules[2]->id)->sole();
+        $baseline = $pending->stability_baseline;
+        scheduledReceiptCheck(is_array($baseline) && $baseline['version'] === 1
+            && $baseline['generation'] === CarbonImmutable::parse($pending->getRawOriginal('last_observed_at_utc'), 'UTC')->getTimestamp()
+            && $baseline['scan']['files'][0]['filename'] === 'backup.cfg'
+            && ! array_key_exists('stability_baseline', $pending->toArray()), 'private durable baseline from real Horizon observation');
+        echo "F02_STRICT_DURABLE_BASELINE_OK (SYNTHETIC_ONLY)\n";
         $receipt = ExternalBackupFileReceipt::where('check_run_id', $success->id)->sole();
         scheduledReceiptCheck((int) $success->device_id === (int) $devices[1]->id
             && (int) $receipt->device_id === (int) $devices[1]->id
@@ -329,6 +335,7 @@ try {
         foreach ($rules as $index => $rule) {
             $run = ExternalBackupCheckRun::where('rule_id', $rule->id)->sole();
             scheduledReceiptCheck((int) $run->device_id === (int) $devices[$index]->id, 'exact occurrence device');
+            scheduledReceiptCheck($run->stability_baseline === null, 'terminal baseline cleared');
             $failure = $mixed && $index === 2;
             if ($failure) {
                 scheduledReceiptCheck($run->status === 'failed' && $run->reason === 'undersized'

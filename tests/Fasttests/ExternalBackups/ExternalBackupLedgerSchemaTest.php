@@ -41,7 +41,7 @@ test('additive F02 tables exist without altering native Core task tables', funct
         expect(Schema::hasTable($table))->toBeTrue();
     }
 
-    expect(Schema::hasColumns('external_backup_check_runs', ['rule_id', 'device_id', 'scheduled_at_utc', 'deadline_at_utc', 'status', 'initial_dispatch_not_before_utc']))->toBeTrue();
+    expect(Schema::hasColumns('external_backup_check_runs', ['rule_id', 'device_id', 'scheduled_at_utc', 'deadline_at_utc', 'status', 'initial_dispatch_not_before_utc', 'stability_baseline']))->toBeTrue();
     expect(Schema::hasColumns('tasks', ['task_command', 'task_cron']))->toBeTrue();
 });
 
@@ -61,6 +61,8 @@ test('a run defaults to pending and has stable date casts', function () {
     expect($run->scheduled_at_utc)->not->toBeNull();
     expect($run->fresh()->getRawOriginal('initial_dispatch_not_before_utc'))->toBeNull();
     expect($run->fresh()->toArray())->not->toHaveKey('initial_dispatch_not_before_utc');
+    expect($run->fresh()->stability_baseline)->toBeNull();
+    expect($run->fresh()->toArray())->not->toHaveKey('stability_baseline');
 });
 
 test('duplicate scheduled occurrences for the same rule are rejected at database level', function () {

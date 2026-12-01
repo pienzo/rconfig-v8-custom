@@ -115,6 +115,7 @@ final class ExternalBackupReceiptAcceptanceService
                 'accepted_at_utc' => $decisionAt->format('Y-m-d H:i:s'),
             ]);
 
+            $run->stability_baseline = null;
             $run->status = 'success';
             $run->reason = 'verified_file_receipt';
             $run->last_observed_at_utc = $decisionAt->format('Y-m-d H:i:s');

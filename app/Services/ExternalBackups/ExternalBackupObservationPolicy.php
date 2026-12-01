@@ -101,6 +101,34 @@ final class ExternalBackupObservationPolicy
     }
 
     /**
+     * Keep only the newest candidate and allowlisted metadata. The generation
+     * is the UTC observation second, not a receipt or a file identity token.
+     *
+     * @param  array<string, mixed>  $scan
+     * @return array{version: int, generation: int, observed_at: int, scan: array{directory_present: bool, scanned_entries: int, files: list<array{filename: string, size: int, mtime: int, ctime: int, device: int, inode: int}>}}
+     */
+    public function baseline(array $scan, int $observedAt): array
+    {
+        if ($observedAt < 0 || ! is_int($scan['scanned_entries'] ?? null) || $scan['scanned_entries'] > 10000
+            || ! is_array($scan['files'] ?? null) || count($scan['files']) > 1000) {
+            throw new InvalidArgumentException('Invalid external backup baseline bounds.');
+        }
+        $files = array_values($this->filesByName($scan));
+        usort($files, static fn (array $a, array $b): int => ($b['mtime'] <=> $a['mtime']) ?: strcmp($a['filename'], $b['filename']));
+
+        return [
+            'version' => 1,
+            'generation' => $observedAt,
+            'observed_at' => $observedAt,
+            'scan' => [
+                'directory_present' => $scan['directory_present'],
+                'scanned_entries' => $scan['scanned_entries'],
+                'files' => array_slice($files, 0, 1),
+            ],
+        ];
+    }
+
+    /**
      * @param  array<string, mixed>  $scan
      * @return array<string, array{filename: string, size: int, mtime: int, ctime: int, device: int, inode: int}>
      */

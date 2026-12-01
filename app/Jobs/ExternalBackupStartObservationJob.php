@@ -95,7 +95,7 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
         $current = $this->latestOnly($scan);
         $filename = $current['files'][0]['filename'] ?? null;
         try {
-            $runStates->recordInitialPending($run->id, $now, $reason, $filename);
+            $runStates->recordInitialPending($run->id, $now, $reason, $filename, $current);
         } catch (DomainException) {
             // Another initial delivery or expiry won the SQL transition.
             return;

@@ -74,3 +74,7 @@ Pinned source reviewed: `e12c927b20897b27578afda62359ba6dcedf40e7`. #334 accepte
 ### Strict initial reconciliation R02 (candidate #349)
 
 #348 accepted 14/14 and merged `71cab9f5dfd7058ea05ec7a34539dfdecab84cd3`. Candidate adds nullable indexed `initial_dispatch_not_before_utc`, shared atomic scheduler/recovery cooldown 55s, bounded reconciliation (batch/high-water 100), active due nonexpired unobserved occurrences only and first-observation SQL fence. Existing hosted non-SFTP fixture drops only its own known queue jobs before Horizon, waits real cooldown and recovers same occurrence, then verifies receipt. This is actual queue loss, not an actual Redis service outage; independent review and deployed acceptance remain open. Additive migration and historical upgrade allowlist updated; no defaults, follow-up recovery, catch-up or receipt policy changes. Exact-head CI required.
+
+### Strict durable baseline R03 (candidate #351)
+
+#350 accepted 21/21 and merged `7040769e2b1acb36827213921a8e2a01aae0f53a`. R03 adds nullable private JSON `stability_baseline`, version 1, UTC epoch generation, newest allowlisted scanner metadata only. Atomically stored with initial/continuing observations, cleared on non-continuing or terminal transitions; no legacy reconstruction. Existing delayed payload remains in use; no SQL-based recovery or generation-bound receipt decision yet. SQL tests, mocked publication failure and real mixed Horizon baseline marker; upgrade allowlist 82→92. Exact-head CI required. No runtime flags or deployment.

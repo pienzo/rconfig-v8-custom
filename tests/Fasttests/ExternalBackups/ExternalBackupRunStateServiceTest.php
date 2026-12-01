@@ -202,3 +202,49 @@ test('only the first initial observation may create a follow-up baseline', funct
     expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
     expect($this->service->recordPending($this->run->id, $this->second, 'missing')->reason)->toBe('missing');
 });
+
+test('strict baseline is bounded private and committed with the observation', function () {
+    $file = ['filename' => 'new.cfg', 'size' => 20, 'mtime' => 100, 'ctime' => 101, 'device' => 1, 'inode' => 2];
+    $old = [...$file, 'filename' => 'old.cfg', 'mtime' => 99];
+    $scan = ['directory_present' => true, 'scanned_entries' => 2, 'files' => [$old, [...$file, 'private_path' => '/synthetic/private.cfg']], 'content' => 'synthetic private'];
+    $run = $this->service->recordInitialPending($this->run->id, $this->first, 'unstable', 'new.cfg', $scan)->fresh();
+    $baseline = $run->stability_baseline;
+    expect($baseline['version'])->toBe(1);
+    expect($baseline['generation'])->toBe($this->first->getTimestamp());
+    expect($baseline['observed_at'])->toBe($this->first->getTimestamp());
+    expect($baseline['scan']['files'])->toHaveCount(1);
+    expect($baseline['scan']['files'][0])->toEqual($file);
+    expect($baseline['scan'])->not->toHaveKey('content');
+    expect($run->toArray())->not->toHaveKey('stability_baseline');
+    expect($run->getRawOriginal('last_observed_at_utc'))->toBe($this->first->format('Y-m-d H:i:s'));
+
+    $next = ['directory_present' => true, 'scanned_entries' => 1, 'files' => [[...$file, 'size' => 40]]];
+    $updated = $this->service->recordContinuingPending($run->id, $this->second, 'unstable', 'new.cfg', $next)->fresh();
+    expect($updated->stability_baseline['generation'])->toBe($this->second->getTimestamp());
+    expect($updated->stability_baseline['scan']['files'][0]['size'])->toBe(40);
+    $snapshot = $updated->getRawOriginal();
+    $this->service->recordContinuingPending($run->id, $this->second, 'unstable', 'new.cfg', $next);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(fn () => $this->service->recordContinuingPending($run->id, $this->second, 'unstable', 'new.cfg', $scan))->toThrow(DomainException::class);
+    expect(fn () => $this->service->recordContinuingPending($run->id, $this->first, 'unstable', 'new.cfg', $scan))->toThrow(DomainException::class);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect($this->service->expire($run->id, $this->deadline)->stability_baseline)->toBeNull();
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('invalid baseline cannot partially update a strict occurrence', function () {
+    $snapshot = $this->run->fresh()->getRawOriginal();
+    $scan = ['directory_present' => false, 'scanned_entries' => 10001, 'files' => []];
+    expect(fn () => $this->service->recordInitialPending($this->run->id, $this->first, 'missing', null, $scan))->toThrow(InvalidArgumentException::class);
+    expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+    $scan = ['directory_present' => true, 'scanned_entries' => 1, 'files' => [['filename' => '../unsafe.cfg']]];
+    expect(fn () => $this->service->recordInitialPending($this->run->id, $this->first, 'unstable', null, $scan))->toThrow(InvalidArgumentException::class);
+    expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+});
+
+test('non-continuing observation clears baseline and legacy metadata does not invent one', function () {
+    expect($this->service->recordPending($this->run->id, $this->first, 'missing')->stability_baseline)->toBeNull();
+    $scan = ['directory_present' => false, 'scanned_entries' => 0, 'files' => []];
+    expect($this->service->recordContinuingPending($this->run->id, $this->second, 'missing', null, $scan)->stability_baseline)->not->toBeNull();
+    expect($this->service->recordPending($this->run->id, $this->second->addSecond(), 'requires_safe_open', 'synthetic.cfg')->stability_baseline)->toBeNull();
+});
