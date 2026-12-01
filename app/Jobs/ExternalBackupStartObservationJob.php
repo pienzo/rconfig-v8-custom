@@ -42,7 +42,8 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
         }
 
         $rule = ExternalBackupRule::with('task')->find($this->ruleId);
-        if ($rule === null || ! $rule->enabled || $rule->task === null || $rule->task->is_paused) {
+        if ($rule === null || ! $rule->enabled || $rule->task === null || $rule->task->is_paused
+            || $rule->task->task_command !== 'rconfig:check-external-backup') {
             return;
         }
 
@@ -93,7 +94,12 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
 
         $current = $this->latestOnly($scan);
         $filename = $current['files'][0]['filename'] ?? null;
-        $runStates->recordPending($run->id, $now, $reason, $filename);
+        try {
+            $runStates->recordInitialPending($run->id, $now, $reason, $filename);
+        } catch (DomainException) {
+            // Another initial delivery or expiry won the SQL transition.
+            return;
+        }
 
         ExternalBackupFollowUpObservationJob::dispatch($run->id, $current, $now->format('Y-m-d H:i:s'))
             ->delay(now()->addSeconds((int) $rule->quiet_seconds));

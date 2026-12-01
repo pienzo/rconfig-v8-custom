@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  */
 class ExternalBackupCheckRun extends BaseModel
 {
+    protected $hidden = ['initial_dispatch_not_before_utc'];
     protected $fillable = [
         'rule_id',
         'device_id',

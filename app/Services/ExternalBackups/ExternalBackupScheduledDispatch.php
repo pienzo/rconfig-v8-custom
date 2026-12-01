@@ -2,15 +2,11 @@
 
 namespace App\Services\ExternalBackups;
 
-use App\Jobs\ExternalBackupStartObservationJob;
 use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupRule;
 use Carbon\CarbonImmutable;
 use DomainException;
-use Exception;
-use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
-use RuntimeException;
 
 /**
  * Persist the scheduled occurrence before handing it to the isolated queue.
@@ -18,7 +14,10 @@ use RuntimeException;
  */
 final class ExternalBackupScheduledDispatch
 {
-    public function __construct(private readonly ExternalBackupOccurrenceClaimService $claimer) {}
+    public function __construct(
+        private readonly ExternalBackupOccurrenceClaimService $claimer,
+        private readonly ExternalBackupInitialDispatch $dispatch
+    ) {}
 
     public function reserveAndDispatch(int $ruleId, CarbonImmutable $scheduled): void
     {
@@ -53,12 +52,6 @@ final class ExternalBackupScheduledDispatch
             return;
         }
 
-        // Do not hold SQL row locks during Redis IO. If publication fails,
-        // retain the pending row for expiry or a later recovery mechanism.
-        try {
-            Bus::dispatch(new ExternalBackupStartObservationJob($ruleId, $minute->format('Y-m-d H:i:s')));
-        } catch (Exception) {
-            throw new RuntimeException('F02 initial queue dispatch failed after occurrence reservation.');
-        }
+        $this->dispatch->publish((int) $run->id);
     }
 }
