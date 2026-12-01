@@ -60,12 +60,13 @@ set_exception_handler($fail);
 atomicCrashCheck($app->environment('testing') && config('database.default') === 'mysql'
     && config('database.connections.mysql.host') === '127.0.0.1'
     && DB::connection()->getDatabaseName() === 'v8core_test'
-    && DB::transactionLevel() === 0 && config('mail.default') === 'log'
-    && config('external-backups.intake_root') === ''
+    && DB::transactionLevel() === 0, 'disposable MySQL configuration');
+atomicCrashCheck(config('mail.default') === 'log', 'log-only mailer');
+atomicCrashCheck(config('external-backups.intake_root') === ''
     && config('external-backups.runtime_enabled') === false
     && config('external-backups.queue_enabled') === false
     && config('external-backups.receipt_acceptance_enabled') === false
-    && config('external-backups.finalization_approved') === false, 'disposable configuration');
+    && config('external-backups.finalization_approved') === false, 'strict intake and runtime gates initially off');
 foreach (['custom-backup-notifications.enabled', 'rconfig-native-backup-notifications.enabled', 'rconfig-telegram.enabled', 'rconfig-backup-email.enabled', 'rconfig-whatsapp.enabled'] as $flag) {
     atomicCrashCheck(config($flag) === false, 'notification gate off');
 }

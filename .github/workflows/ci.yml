@@ -331,7 +331,7 @@ jobs:
         run: |
           set -euo pipefail
           php -l tools/f02/concurrency/atomic_finalization_crash.php
-          F02_SYNTHETIC_ATOMIC_CRASH=1 F02_NATIVE_E2E_BINARY="$RUNNER_TEMP/rconfig-f02-safe-digest" \
+          F02_SYNTHETIC_ATOMIC_CRASH=1 MAIL_MAILER=log F02_NATIVE_E2E_BINARY="$RUNNER_TEMP/rconfig-f02-safe-digest" \
             timeout 90 php tools/f02/concurrency/atomic_finalization_crash.php | tee "$RUNNER_TEMP/f02-atomic-crash.log"
           grep -Fxq 'F02_STRICT_ATOMIC_INSERT_SIGKILL_ROLLBACK_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-atomic-crash.log"
           grep -Fxq 'F02_STRICT_ATOMIC_UPDATE_SIGKILL_ROLLBACK_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-atomic-crash.log"
