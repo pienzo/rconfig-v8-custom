@@ -27,6 +27,7 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    CarbonImmutable::setTestNow();
     $this->rollBackTransaction();
 });
 
@@ -136,4 +137,69 @@ test('different rules may claim the same UTC instant without sharing an occurren
     expect($first->id)->not->toBe($second->id);
     expect(ExternalBackupCheckRun::count())->toBe(2);
     expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+function f02PrepareRecoveredClaim($test): void
+{
+    $test->task->update(['task_command' => 'rconfig:check-external-backup', 'task_cron' => '* * * * *', 'is_paused' => 0, 'is_system' => 0]);
+    $test->task->device()->attach($test->device->id);
+    $test->rule->activated_at_utc = $test->instant->subMinute()->format('Y-m-d H:i:s');
+    $test->rule->deadline_seconds = 30;
+    $test->rule->save();
+}
+
+test('recovered expired slot is a terminal scheduler failure without any observed file or receipt', function () {
+    f02PrepareRecoveredClaim($this);
+    $checked = $this->instant->addMinute();
+    CarbonImmutable::setTestNow($checked);
+
+    $run = $this->service->claimRecovered($this->rule->id, $this->instant, $checked)->fresh();
+    expect($run->status)->toBe('failed');
+    expect($run->reason)->toBe('scheduler_missed_deadline');
+    expect($run->getRawOriginal('scheduled_at_utc'))->toBe($this->instant->format('Y-m-d H:i:s'));
+    expect($run->getRawOriginal('deadline_at_utc'))->toBe($this->instant->addSeconds(30)->format('Y-m-d H:i:s'));
+    expect($run->getRawOriginal('first_observed_at_utc'))->toBeNull();
+    expect($run->getRawOriginal('last_observed_at_utc'))->toBeNull();
+    expect($run->matched_filename)->toBeNull();
+    expect($run->stability_baseline)->toBeNull();
+    expect($run->receipt()->exists())->toBeFalse();
+    $snapshot = $run->getRawOriginal();
+    expect($this->service->claimRecovered($this->rule->id, $this->instant, $checked)->getRawOriginal())->toBe($snapshot);
+    expect($this->service->claim($this->rule->id, $this->instant)->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupCheckRun::count())->toBe(1);
+});
+
+test('recovered open slot retains original deadline and existing rows never get reclassified', function () {
+    f02PrepareRecoveredClaim($this);
+    CarbonImmutable::setTestNow($this->instant->addSeconds(10));
+    $run = $this->service->claimRecovered($this->rule->id, $this->instant, $this->instant)->fresh();
+    expect($run->status)->toBe('pending');
+    expect($run->getRawOriginal('deadline_at_utc'))->toBe($this->instant->addSeconds(30)->format('Y-m-d H:i:s'));
+    $snapshot = $run->getRawOriginal();
+    CarbonImmutable::setTestNow($this->instant->addMinute());
+    expect($this->service->claimRecovered($this->rule->id, $this->instant, $this->instant->addMinute())->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('recovery refuses future and out-of-window minutes, missing activation and paused task', function () {
+    f02PrepareRecoveredClaim($this);
+    $checked = $this->instant->addMinute();
+    CarbonImmutable::setTestNow($checked);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $checked->subMinutes(5), $checked))->toThrow(DomainException::class);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $checked, $checked->addMinute()))->toThrow(DomainException::class);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $checked->addMinute(), $checked))->toThrow(DomainException::class);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $this->instant->addSecond(), $checked))->toThrow(DomainException::class);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $this->instant, $this->instant))->toThrow(DomainException::class);
+    $this->task->update(['task_cron' => '15 * * * *']);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $this->instant, $checked))->toThrow(DomainException::class);
+    $this->task->update(['task_cron' => '* * * * *']);
+    $this->rule->activated_at_utc = null;
+    $this->rule->save();
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $this->instant, $checked))->toThrow(DomainException::class);
+    $this->rule->activated_at_utc = $checked->format('Y-m-d H:i:s');
+    $this->rule->save();
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $this->instant, $checked))->toThrow(DomainException::class);
+    $this->task->update(['is_paused' => 1]);
+    expect(fn () => $this->service->claimRecovered($this->rule->id, $checked, $checked))->toThrow(DomainException::class);
+    expect(ExternalBackupCheckRun::count())->toBe(0);
 });
