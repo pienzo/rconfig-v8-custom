@@ -11,6 +11,10 @@ return [
     'finalization_approved' => env('RCONFIG_F02_FINALIZATION_APPROVED', false),
     'runtime_enabled' => (bool) env('RCONFIG_F02_RUNTIME_ENABLED', false),
     'queue_enabled' => (bool) env('RCONFIG_F02_QUEUE_ENABLED', false),
+    // Opt-in only. Rotate this nonsecret epoch on re-enable or runtime policy
+    // changes; a new epoch seeds only the current minute.
+    'catchup_enabled' => env('RCONFIG_F02_CATCHUP_ENABLED', false),
+    'catchup_epoch' => env('RCONFIG_F02_CATCHUP_EPOCH', ''),
     // Built into the custom image. Not configurable by an API user.
     'safe_digest_binary' => env('RCONFIG_F02_NATIVE_DIGEST_BINARY', '/usr/local/libexec/rconfig-f02-safe-digest'),
     // Initial cap; any higher limit requires bounded-I/O staging evidence.

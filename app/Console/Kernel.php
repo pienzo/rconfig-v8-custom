@@ -11,6 +11,7 @@ use App\Models\MonitoredScheduledTaskLogItems;
 use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
 use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
+use App\Services\ExternalBackups\ExternalBackupScheduleRecovery;
 use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use App\Services\ExternalBackups\LocalBackupPresenceCronMinute;
 use App\Services\ExternalBackups\LocalBackupPresenceManualReconciler;
@@ -68,6 +69,9 @@ class Kernel extends ConsoleKernel
             && Schema::hasTable('external_backup_check_runs')
             && Schema::hasColumns('external_backup_check_runs', ['initial_dispatch_not_before_utc', 'stability_baseline', 'followup_dispatch_not_before_utc']);
 
+        $strictCatchup = $strictDispatch && ExternalBackupScheduleRecovery::enabled()
+            && Schema::hasColumns('external_backup_rules', ['scheduler_checked_minute_utc', 'scheduler_revision']);
+
         if (Schema::hasTable('tasks')) {
             // Get all tasks from the database
             $tasks = Task::all();
@@ -106,6 +110,16 @@ class Kernel extends ConsoleKernel
                                 $timezone = (new DateTimeZone($timezone))->getName();
                             } catch (Exception) {
                                 Log::warning('Strict external backup scheduler refused a timezone.', ['rule_id' => $rule->id]);
+
+                                continue;
+                            }
+
+                            if ($strictCatchup && is_string($rule->getRawOriginal('activated_at_utc'))) {
+                                // Evaluate every tick, including non-due current
+                                // minutes, so historical due slots are recoverable.
+                                $schedule->call(static function () use ($rule): void {
+                                    app(ExternalBackupScheduleRecovery::class)->reserve((int) $rule->id);
+                                })->name('f02-external-backup-' . $rule->id)->everyMinute()->timezone('UTC');
 
                                 continue;
                             }
