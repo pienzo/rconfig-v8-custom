@@ -8,7 +8,10 @@ use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
+use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 
 beforeEach(function () {
@@ -215,3 +218,106 @@ test('F02 checks the actual digest completion time before creating a receipt', f
     'helper failure after deadline' => [1, true, 'failed', 'access'],
     'clock moves backwards' => [-60, false, 'pending', 'access'],
 ]);
+
+test('strict atomic worker finalization rolls back the complete receipt and retains its recoverable generation', function (string $boundary) {
+    $this->run->followup_dispatch_not_before_utc = $this->instant->addSeconds(57)->format('Y-m-d H:i:s');
+    $this->run->save();
+    $snapshot = $this->run->fresh()->getRawOriginal();
+    $connection = DB::connection();
+    $original = $connection->getEventDispatcher();
+    expect($original)->not->toBeNull();
+    $dispatcher = clone $original;
+    $hit = false;
+    $dispatcher->listen(QueryExecuted::class, static function (QueryExecuted $event) use ($boundary, &$hit): void {
+        $sql = strtolower($event->sql);
+        $matches = $boundary === 'insert'
+            ? str_contains($sql, 'insert into') && str_contains($sql, 'external_backup_file_receipts')
+            : str_contains($sql, 'update ') && str_contains($sql, 'external_backup_check_runs');
+        if (! $hit && $matches) {
+            $hit = true;
+            throw new RuntimeException('synthetic finalization interruption');
+        }
+    });
+    $connection->setEventDispatcher($dispatcher);
+    try {
+        f02RunVerifiedFollowUp($this->run, [], $this->instant);
+        expect($hit)->toBeTrue();
+    } finally {
+        $connection->setEventDispatcher($original);
+    }
+    expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+
+    // Reuse only the generation, not descriptor evidence from the failed attempt.
+    f02RunVerifiedFollowUp($this->run, [], $this->instant);
+    $saved = $this->run->fresh();
+    expect($saved->status)->toBe('success');
+    expect($saved->stability_baseline)->toBeNull();
+    expect($saved->getRawOriginal('followup_dispatch_not_before_utc'))->toBeNull();
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+    f02RunVerifiedFollowUp($this->run, [], $this->instant);
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+})->with(['insert', 'update']);
+
+test('atomic acceptance rejects stale generations and mismatched descriptor metadata before receipt', function () {
+    $file = $this->prior['files'][0];
+    $evidence = [
+        'state' => 'descriptor_checked_only',
+        'sha256' => hash('sha256', 'SYNTHETIC BACKUP DATA'),
+        'size' => $file['size'],
+        'device' => $file['device'],
+        'inode' => $file['inode'],
+        'mtime' => $file['mtime'],
+        'ctime' => $file['ctime'],
+        'mtime_ns' => 0,
+        'ctime_ns' => 0,
+    ];
+    $snapshot = $this->run->fresh()->getRawOriginal();
+    $service = app(ExternalBackupReceiptAcceptanceService::class);
+    $at = $this->instant->addSeconds(4);
+    CarbonImmutable::setTestNow($at);
+    $generation = $this->instant->getTimestamp();
+    expect(fn () => $service->acceptObserved($this->run->id, $generation - 1, $at, $at, $file['filename'], $this->prior, $evidence))->toThrow(DomainException::class);
+    expect(fn () => $service->acceptObserved($this->run->id, $generation, $at, $at, $file['filename'], $this->prior, [...$evidence, 'inode' => $evidence['inode'] + 1]))->toThrow(DomainException::class);
+    $this->rule->update(['filename_pattern' => 'different_*.cfg']);
+    expect(fn () => $service->acceptObserved($this->run->id, $generation, $at, $at, $file['filename'], $this->prior, $evidence))->toThrow(DomainException::class);
+    $this->rule->update(['filename_pattern' => 'synthetic_*.cfg']);
+    config(['external-backups.queue_enabled' => false]);
+    expect(fn () => $service->acceptObserved($this->run->id, $generation, $at, $at, $file['filename'], $this->prior, $evidence))->toThrow(DomainException::class);
+    config(['external-backups.queue_enabled' => true]);
+    expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+    $saved = $service->acceptObserved($this->run->id, $generation, $at, $at, $file['filename'], $this->prior, $evidence);
+    expect($saved->status)->toBe('success');
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+});
+
+test('atomic finalization preserves baseline when SQL insert crosses the original deadline', function () {
+    $snapshot = $this->run->fresh()->getRawOriginal();
+    $connection = DB::connection();
+    $original = $connection->getEventDispatcher();
+    expect($original)->not->toBeNull();
+    $dispatcher = clone $original;
+    $hit = false;
+    $deadline = $this->instant->addMinute();
+    $dispatcher->listen(QueryExecuted::class, static function (QueryExecuted $event) use (&$hit, $deadline): void {
+        $sql = strtolower($event->sql);
+        if (! $hit && str_contains($sql, 'insert into') && str_contains($sql, 'external_backup_file_receipts')) {
+            $hit = true;
+            CarbonImmutable::setTestNow($deadline);
+        }
+    });
+    $connection->setEventDispatcher($dispatcher);
+    try {
+        f02RunVerifiedFollowUp($this->run, [], $this->instant);
+        expect($hit)->toBeTrue();
+    } finally {
+        $connection->setEventDispatcher($original);
+    }
+    expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+    app()->call([new ExternalBackupFollowUpObservationJob($this->run->id, [], $this->instant->format('Y-m-d H:i:s')), 'handle']);
+    expect($this->run->fresh()->status)->toBe('failed');
+    expect($this->run->fresh()->stability_baseline)->toBeNull();
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});

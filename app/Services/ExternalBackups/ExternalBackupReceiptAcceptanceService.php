@@ -24,6 +24,28 @@ final class ExternalBackupReceiptAcceptanceService
      */
     public function accept(int $runId, CarbonImmutable $acceptedAt, string $filename, array $descriptorEvidence, ?int $expectedObservationGeneration = null): ExternalBackupCheckRun
     {
+        return $this->acceptInternal($runId, $acceptedAt, $filename, $descriptorEvidence, $expectedObservationGeneration, null, null);
+    }
+
+    /**
+     * Worker path: validate the new observation against the locked SQL baseline
+     * and commit receipt and SUCCESS without a separately committed candidate.
+     * Native evidence stays in memory; no filesystem IO occurs under SQL lock.
+     *
+     * @param  array<string, mixed>  $scan
+     * @param  array<string, mixed>  $descriptorEvidence
+     */
+    public function acceptObserved(int $runId, int $previousGeneration, CarbonImmutable $observedAt, CarbonImmutable $acceptedAt, string $filename, array $scan, array $descriptorEvidence): ExternalBackupCheckRun
+    {
+        return $this->acceptInternal($runId, $acceptedAt, $filename, $descriptorEvidence, $previousGeneration, $observedAt->utc(), $scan);
+    }
+
+    /**
+     * @param  array<string, mixed>  $descriptorEvidence
+     * @param  array<string, mixed>|null  $scan
+     */
+    private function acceptInternal(int $runId, CarbonImmutable $acceptedAt, string $filename, array $descriptorEvidence, ?int $expectedObservationGeneration, ?CarbonImmutable $observedAt, ?array $scan): ExternalBackupCheckRun
+    {
         if (config('external-backups.receipt_acceptance_enabled', false) !== true) {
             throw new DomainException('F02 verified receipt acceptance is disabled.');
         }
@@ -39,7 +61,7 @@ final class ExternalBackupReceiptAcceptanceService
             throw new InvalidArgumentException('Invalid F02 receipt time or run ID.');
         }
 
-        return DB::transaction(function () use ($runId, $instant, $filename, $descriptorEvidence, $expectedObservationGeneration): ExternalBackupCheckRun {
+        return DB::transaction(function () use ($runId, $instant, $filename, $descriptorEvidence, $expectedObservationGeneration, $observedAt, $scan): ExternalBackupCheckRun {
             $run = ExternalBackupCheckRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
             $token = $this->tokens->fromDescriptorEvidence((int) $run->device_id, $filename, $descriptorEvidence);
             $receipt = $run->receipt()->first();
@@ -63,8 +85,11 @@ final class ExternalBackupReceiptAcceptanceService
                 throw new DomainException('F02 rule or task is not enabled for acceptance.');
             }
 
-            if ($run->reason !== 'requires_safe_open' || $run->matched_filename !== $filename) {
+            if ($observedAt === null && ($run->reason !== 'requires_safe_open' || $run->matched_filename !== $filename)) {
                 throw new DomainException('F02 candidate has not passed two-observation validation.');
+            }
+            if ($run->getRawOriginal('first_observed_at_utc') === null || $run->getRawOriginal('last_observed_at_utc') === null) {
+                throw new DomainException('F02 occurrence has no recorded observation.');
             }
 
             $scheduled = $this->storedUtc($run->getRawOriginal('scheduled_at_utc'));
@@ -72,8 +97,46 @@ final class ExternalBackupReceiptAcceptanceService
             $first = $this->storedUtc($run->getRawOriginal('first_observed_at_utc'));
             $last = $this->storedUtc($run->getRawOriginal('last_observed_at_utc'));
 
-            if ($expectedObservationGeneration !== null && ($last->getTimestamp() !== $expectedObservationGeneration || $run->stability_baseline !== null)) {
-                throw new DomainException('F02 receipt candidate generation is no longer current.');
+            if ($observedAt !== null && $scan !== null) {
+                if (! ExternalBackupInitialDispatch::enabled()
+                    || config('external-backups.receipt_acceptance_enabled', false) !== true
+                    || config('external-backups.finalization_approved', false) !== true
+                    || (int) $rule->device_id !== (int) $run->device_id
+                    || ($rule->activated_at_utc !== null && $this->storedUtc($rule->getRawOriginal('activated_at_utc'))->greaterThan($scheduled))
+                    || $expectedObservationGeneration === null || $last->getTimestamp() !== $expectedObservationGeneration
+                    || $first->lessThan($scheduled) || $last->lessThan($first)
+                    || $observedAt->microsecond !== 0 || $observedAt->lessThanOrEqualTo($last)) {
+                    throw new DomainException('F02 receipt observation generation is no longer current.');
+                }
+
+                $policy = new ExternalBackupObservationPolicy;
+                $baseline = $policy->readBaseline($run->stability_baseline, $expectedObservationGeneration);
+                if ($baseline === null) {
+                    throw new DomainException('F02 receipt observation baseline is invalid.');
+                }
+                $current = $policy->baseline($scan, $observedAt->getTimestamp());
+                $decision = $policy->evaluate(
+                    $baseline['scan'], $current['scan'],
+                    $scheduled->getTimestamp(), $deadline->getTimestamp(),
+                    $last->getTimestamp(), $observedAt->getTimestamp(),
+                    (int) $rule->quiet_seconds, (int) $rule->minimum_bytes, (int) $rule->clock_skew_seconds
+                );
+                $candidate = $current['scan']['files'][0] ?? null;
+                if ($decision['status'] !== ExternalBackupObservationPolicy::STATUS_CANDIDATE
+                    || $decision['filename'] !== $filename || $candidate === null
+                    || ! (new ExternalBackupFilenameMatcher)->matches($filename, $rule->filename_pattern, $rule->pattern_mode)) {
+                    throw new DomainException('F02 receipt observation is not a stable candidate.');
+                }
+                foreach (['size', 'device', 'inode', 'mtime', 'ctime'] as $field) {
+                    if ($candidate[$field] !== $descriptorEvidence[$field]) {
+                        throw new DomainException('F02 descriptor does not match the observed candidate.');
+                    }
+                }
+                $last = $observedAt;
+            } else {
+                if ($expectedObservationGeneration !== null && ($last->getTimestamp() !== $expectedObservationGeneration || $run->stability_baseline !== null)) {
+                    throw new DomainException('F02 receipt candidate generation is no longer current.');
+                }
             }
 
             if ($instant->lessThan($scheduled) || $instant->greaterThanOrEqualTo($deadline)
@@ -123,6 +186,7 @@ final class ExternalBackupReceiptAcceptanceService
             $run->followup_dispatch_not_before_utc = null;
             $run->status = 'success';
             $run->reason = 'verified_file_receipt';
+            $run->matched_filename = $filename;
             $run->last_observed_at_utc = $decisionAt->format('Y-m-d H:i:s');
             $run->save();
 
