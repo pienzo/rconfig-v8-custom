@@ -9,6 +9,7 @@ use App\Jobs\TaskDownloadRun;
 use App\Models\ExternalBackupRule;
 use App\Models\MonitoredScheduledTaskLogItems;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
 use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use App\Services\ExternalBackups\LocalBackupPresenceCronMinute;
@@ -65,7 +66,7 @@ class Kernel extends ConsoleKernel
         $strictDispatch = ExternalBackupInitialDispatch::enabled()
             && Schema::hasTable('external_backup_rules')
             && Schema::hasTable('external_backup_check_runs')
-            && Schema::hasColumn('external_backup_check_runs', 'initial_dispatch_not_before_utc');
+            && Schema::hasColumns('external_backup_check_runs', ['initial_dispatch_not_before_utc', 'stability_baseline', 'followup_dispatch_not_before_utc']);
 
         if (Schema::hasTable('tasks')) {
             // Get all tasks from the database
@@ -141,6 +142,9 @@ class Kernel extends ConsoleKernel
             $schedule->call(static function (): void {
                 app(ExternalBackupInitialDispatch::class)->reconcile();
             })->name('f02-reconcile-initial')->everyMinute()->timezone('UTC')->withoutOverlapping(2);
+            $schedule->call(static function (): void {
+                app(ExternalBackupFollowUpDispatch::class)->reconcile();
+            })->name('f02-reconcile-followup')->everyMinute()->timezone('UTC')->withoutOverlapping(2);
         }
 
         if (LocalBackupPresenceSchedulePlanner::enabled()

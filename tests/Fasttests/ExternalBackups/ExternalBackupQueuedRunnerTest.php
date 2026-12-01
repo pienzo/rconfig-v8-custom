@@ -8,6 +8,7 @@ use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
 use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use Carbon\CarbonImmutable;
@@ -314,12 +315,13 @@ test('strict initial baseline survives failure publishing its delayed follow-up'
     ))->andThrow(new RuntimeException('synthetic transport unavailable'));
 
     $start = new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant));
-    expect(fn () => app()->call([$start, 'handle']))->toThrow(RuntimeException::class, 'synthetic transport unavailable');
+    expect(fn () => app()->call([$start, 'handle']))->toThrow(RuntimeException::class, 'F02 follow-up queue dispatch failed after generation reservation.');
     $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
     expect($run->status)->toBe('pending');
     expect($run->getRawOriginal('last_observed_at_utc'))->toBe($this->instant->format('Y-m-d H:i:s'));
     expect($run->stability_baseline['observed_at'])->toBe($this->instant->getTimestamp());
     expect($run->stability_baseline['scan']['files'][0]['filename'])->toBe('synthetic_durable.cfg');
+    expect($run->getRawOriginal('followup_dispatch_not_before_utc'))->toBe($this->instant->addSeconds(57)->format('Y-m-d H:i:s'));
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
 
@@ -362,4 +364,63 @@ test('legacy null or corrupt baseline cannot be reconstructed from a queued scan
     }
     Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
     expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('strict follow-up recovery shares publication cooldown and preserves generation', function () {
+    $this->rule->update(['deadline_seconds' => 300]);
+    $start = new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant));
+    app()->call([$start, 'handle']);
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    $snapshot = $run->getRawOriginal();
+    expect($snapshot['followup_dispatch_not_before_utc'])->toBe($this->instant->addSeconds(57)->format('Y-m-d H:i:s'));
+    $recovery = app(ExternalBackupFollowUpDispatch::class);
+    $recovery->publish($run->id, $snapshot['last_observed_at_utc']);
+    CarbonImmutable::setTestNow($this->instant->addSeconds(56));
+    $recovery->reconcile();
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
+    CarbonImmutable::setTestNow($this->instant->addSeconds(57));
+    $recovery->reconcile();
+    $recovery->reconcile();
+    $recovered = $run->fresh();
+    expect($recovered->stability_baseline)->toEqual($run->stability_baseline);
+    expect($recovered->getRawOriginal('deadline_at_utc'))->toBe($snapshot['deadline_at_utc']);
+    expect($recovered->getRawOriginal('followup_dispatch_not_before_utc'))->toBe($this->instant->addSeconds(112)->format('Y-m-d H:i:s'));
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 2);
+
+    $job = new ExternalBackupFollowUpObservationJob($run->id, [], $snapshot['last_observed_at_utc']);
+    app()->call([$job, 'handle']);
+    $next = $run->fresh();
+    expect($next->stability_baseline['generation'])->toBe($this->instant->addSeconds(57)->getTimestamp());
+    expect($next->getRawOriginal('followup_dispatch_not_before_utc'))->toBe($this->instant->addSeconds(114)->format('Y-m-d H:i:s'));
+    $recovery->publish($run->id, $snapshot['last_observed_at_utc']);
+    expect($run->fresh()->getRawOriginal())->toBe($next->getRawOriginal());
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 3);
+});
+
+test('strict follow-up recovery skips inactive invalid and saturated generations', function () {
+    $this->rule->update(['deadline_seconds' => 300]);
+    app()->call([new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant)), 'handle']);
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    $baseline = $run->stability_baseline;
+    $lease = $run->getRawOriginal('followup_dispatch_not_before_utc');
+    CarbonImmutable::setTestNow($this->instant->addSeconds(57));
+    $recovery = app(ExternalBackupFollowUpDispatch::class);
+    $this->task->update(['is_paused' => 1]);
+    $recovery->reconcile();
+    $this->task->update(['is_paused' => 0]);
+    $run->stability_baseline = [...$baseline, 'version' => 2];
+    $run->save();
+    $recovery->reconcile();
+    $run->stability_baseline = null;
+    $run->save();
+    $recovery->reconcile();
+    $run->stability_baseline = $baseline;
+    $run->save();
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
+    Queue::shouldReceive('connection')->once()->with('redis_external_backups')->andReturnSelf();
+    Queue::shouldReceive('size')->once()->with('ExternalBackupChecks')->andReturn(100);
+    Bus::shouldReceive('dispatch')->never();
+    $recovery->reconcile();
+    expect($run->fresh()->getRawOriginal('followup_dispatch_not_before_utc'))->toBe($lease);
 });

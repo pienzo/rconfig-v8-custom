@@ -294,3 +294,16 @@ test('strict initial recovery event is gated and uses the UTC minute', function 
     expect($events())->toBeEmpty();
     config(['external-backups.runtime_enabled' => false]);
 });
+
+test('strict follow-up recovery is gated and uses the UTC minute', function () {
+    $events = fn () => scheduledTaskCommandEvents()->where('description', 'f02-reconcile-followup');
+    config(['external-backups.runtime_enabled' => false, 'external-backups.queue_enabled' => true]);
+    expect($events())->toBeEmpty();
+    config(['external-backups.runtime_enabled' => true, 'external-backups.queue_enabled' => false]);
+    expect($events())->toBeEmpty();
+    config(['external-backups.queue_enabled' => true]);
+    $event = $events()->sole();
+    expect($event->expression)->toBe('* * * * *');
+    expect($event->timezone)->toBe('UTC');
+    config(['external-backups.runtime_enabled' => false, 'external-backups.queue_enabled' => false]);
+});

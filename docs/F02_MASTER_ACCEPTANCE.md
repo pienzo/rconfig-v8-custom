@@ -82,3 +82,7 @@ Pinned source reviewed: `e12c927b20897b27578afda62359ba6dcedf40e7`. #334 accepte
 ### Strict SQL-authoritative follow-up R04.A (candidate #353)
 
 #352 accepted 21/21, merged `54bf3bce0b30f343922eb84a8b11658f6be10d7b`. R04.A uses matching validated SQL baseline, not legacy queued scan; new payloads retain empty compatibility field and exact UTC generation timestamp. Quiet window and generation checked before scan and at locked transition, worker receipt bound to exact candidate observation epoch. Legacy null/corrupt evidence not reconstructed. Direct trusted internal receipt regression path retained; generic expiry retained. Recovery of lost follow-up publications and interrupted candidate finalization not implemented here. No schema or flag change. Exact-head CI required.
+
+### Strict follow-up recovery R04.B (candidate #355)
+
+#354 accepted 14/14, merged `45503de614f9dd28ea7ceaa0a5fc92f7b26fe201`. R04.B shares normal/recovery publication through generation CAS and private 55-second cooldown after eligible delivery. Bounded scheduler recovery checks current SQL baseline, original deadline, quiet window and active rule/task. Hosted isolated follow-up queue loss after actual initial worker and recovery before Horizon receipt; migration allowlist 82→93. No candidate-finalization recovery, actual Redis daemon outage, real concurrency or release approval. Exact-head CI required.
