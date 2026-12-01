@@ -32,6 +32,12 @@ final class ExternalBackupRunStateService
         return $this->transition($runId, $observedAt, $reason, $filename, false);
     }
 
+    /** Reject competing initial observations before either can publish a second baseline. */
+    public function recordInitialPending(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename = null): ExternalBackupCheckRun
+    {
+        return $this->transition($runId, $observedAt, $reason, $filename, false, true);
+    }
+
     /**
      * Fail an uncompleted occurrence only when its deadline has elapsed.
      * A repeat expiration returns the original terminal row unchanged.
@@ -41,7 +47,7 @@ final class ExternalBackupRunStateService
         return $this->transition($runId, $observedAt, $reason, $filename, true);
     }
 
-    private function transition(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, bool $terminal): ExternalBackupCheckRun
+    private function transition(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, bool $terminal, bool $initialOnly = false): ExternalBackupCheckRun
     {
         $utc = $observedAt->setTimezone('UTC');
 
@@ -58,7 +64,7 @@ final class ExternalBackupRunStateService
             throw new InvalidArgumentException('Invalid external backup observation basename.');
         }
 
-        return DB::transaction(function () use ($runId, $utc, $reason, $filename, $terminal): ExternalBackupCheckRun {
+        return DB::transaction(function () use ($runId, $utc, $reason, $filename, $terminal, $initialOnly): ExternalBackupCheckRun {
             $run = ExternalBackupCheckRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
 
             // Another component must never complete the receipt or success path.
@@ -77,6 +83,10 @@ final class ExternalBackupRunStateService
 
             if ($run->status !== 'pending') {
                 throw new DomainException('Unsupported existing external backup run status.');
+            }
+
+            if ($initialOnly && ($run->getRawOriginal('first_observed_at_utc') !== null || $run->getRawOriginal('last_observed_at_utc') !== null)) {
+                throw new DomainException('Initial external backup observation already recorded.');
             }
 
             $scheduled = $this->utcFromSql($run->getRawOriginal('scheduled_at_utc'));

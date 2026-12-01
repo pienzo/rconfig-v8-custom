@@ -281,3 +281,16 @@ test('strict scheduler matches actual local wall minutes and preserves UTC job i
         ['2026-10-25 00:30:00', '2026-10-25 01:30:00'],
     ],
 ]);
+
+test('strict initial recovery event is gated and uses the UTC minute', function () {
+    $events = fn () => scheduledTaskCommandEvents()->where('description', 'f02-reconcile-initial');
+    config(['external-backups.runtime_enabled' => false, 'external-backups.queue_enabled' => true]);
+    expect($events())->toBeEmpty();
+    config(['external-backups.runtime_enabled' => true]);
+    expect($events())->toHaveCount(1);
+    expect($events()->first()->expression)->toBe('* * * * *');
+    expect($events()->first()->timezone)->toBe('UTC');
+    config(['external-backups.queue_enabled' => false]);
+    expect($events())->toBeEmpty();
+    config(['external-backups.runtime_enabled' => false]);
+});

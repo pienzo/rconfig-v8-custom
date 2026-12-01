@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-12-01 — Strict R01 accepted; initial reconciliation R02 candidate (STEPS 344.E–345)
+
+- #348 exact head `cd7d103d099306323298e6c35055d9943bece4d1` accepted 14/14 jobs across six workflows; merged `71cab9f5dfd7058ea05ec7a34539dfdecab84cd3`, identical tree `6f98290bb16b100fc542b61b76fe16203d1906d6`; #347 closed. PHP job 142335907836: 2163 passed/10577 assertions/10 skipped, separate verifier 5/19, SFTP/Horizon single/multi/mixed receipt passed; Vitest 452/452. No independent review or VM changes.
+- #349 candidate: additive nullable indexed initial dispatch cooldown (55s); atomic shared scheduler/reconciler reservation, bounded recovery batch/high-water 100, pending unobserved due nonexpired active strict rows only, first-observation SQL fence. Actual hosted disposable Redis loss before Horizon and real cooldown, not a Redis server crash; unit/SQL tests and upgrade allowlist updated from 90 to 91 migrations (historical 82 baseline). Exact-head CI required. No runtime flag, Local Presence/native behavior, follow-up recovery, catch-up or VM change. R03/R04/R05 and MariaDB contention remain open. No release approval. #105/#196/#272 remain open.
+
 ## 2026-12-01 — Strict scheduler DST accepted; durable initial dispatch candidate (STEPS 343.D–344)
 
 - #346 exact head `73b7014d5295073f6e04bad4fa8be6ad6f2faf65` accepted 14/14 jobs across six workflows; merged `1e781d51d4d87fef59824f04b4c5c9a7fc8747d4`, identical tree `fbb2ed02e75e15bf6ae2d57c06c50b0f8271d2ce`; #345 closed. PHP job 142294420615: 2160 passed/10552 assertions/10 skipped; separate helper 5/19; real SFTP scheduler/Horizon retained; Vitest 452/452. No independent review or VM changes.

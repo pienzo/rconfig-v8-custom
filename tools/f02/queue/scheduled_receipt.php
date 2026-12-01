@@ -246,6 +246,34 @@ try {
         echo "F02_MULTI_DEVICE_EVENTS_QUEUED_OK (SYNTHETIC_ONLY)\n";
     }
 
+    if (! $sftp) {
+        // Dedicated DB13/14 guarded above, no worker running. Remove only the
+        // known synthetic queue jobs to model loss of initial Redis delivery.
+        $before = ExternalBackupCheckRun::whereIn('rule_id', $ruleIds)->sole();
+        $identity = $before->getRawOriginal();
+        $lease = CarbonImmutable::parse($identity['initial_dispatch_not_before_utc'], 'UTC');
+        $queue->clear('ExternalBackupChecks');
+        scheduledReceiptCheck($queue->size('ExternalBackupChecks') === 0, 'synthetic initial Redis delivery lost');
+        $recovery = array_values(array_filter($schedule->events(), static fn ($event): bool => $event->description === 'f02-reconcile-initial'));
+        scheduledReceiptCheck(count($recovery) === 1 && $lease->isFuture(), 'real recovery event and initial cooldown');
+        $recovery[0]->run($app);
+        scheduledReceiptCheck($queue->size('ExternalBackupChecks') === 0 && $before->fresh()->getRawOriginal() === $identity, 'cooldown prevents early recovery');
+        $waitUntil = microtime(true) + 60;
+        while (CarbonImmutable::now('UTC')->lessThan($lease)) {
+            scheduledReceiptCheck(microtime(true) < $waitUntil, 'bounded real cooldown');
+            usleep(200000);
+        }
+        $recovery[0]->run($app);
+        $recovery[0]->run($app);
+        $recovered = $before->fresh()->getRawOriginal();
+        scheduledReceiptCheck($queue->size('ExternalBackupChecks') === 1
+            && $recovered['scheduled_at_utc'] === $identity['scheduled_at_utc']
+            && $recovered['deadline_at_utc'] === $identity['deadline_at_utc']
+            && $recovered['last_observed_at_utc'] === null
+            && $recovered['initial_dispatch_not_before_utc'] > $identity['initial_dispatch_not_before_utc'], 'real queue loss recovered exactly one publication');
+        echo "F02_STRICT_INITIAL_REDIS_LOSS_RECOVERED (SYNTHETIC_ONLY)\n";
+    }
+
     // Existing single-worker supervisor configuration, dedicated test Redis.
     $master = new Process([PHP_BINARY, 'artisan', 'horizon', '--environment=production'], $root, null, null, $mixed ? 220 : 100);
     $master->start();

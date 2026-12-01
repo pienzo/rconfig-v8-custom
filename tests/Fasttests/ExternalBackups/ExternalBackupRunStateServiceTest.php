@@ -193,3 +193,12 @@ test('two devices retain independent failure timelines and no file receipts', fu
     expect($run2->fresh()->reason)->toBe('missing');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
+
+test('only the first initial observation may create a follow-up baseline', function () {
+    $first = $this->service->recordInitialPending($this->run->id, $this->first, 'unstable', 'first.cfg');
+    $snapshot = $first->getRawOriginal();
+    expect(fn () => $this->service->recordInitialPending($this->run->id, $this->first, 'unstable', 'first.cfg'))->toThrow(DomainException::class);
+    expect(fn () => $this->service->recordInitialPending($this->run->id, $this->second, 'missing'))->toThrow(DomainException::class);
+    expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect($this->service->recordPending($this->run->id, $this->second, 'missing')->reason)->toBe('missing');
+});

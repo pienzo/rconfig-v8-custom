@@ -9,6 +9,7 @@ use App\Jobs\TaskDownloadRun;
 use App\Models\ExternalBackupRule;
 use App\Models\MonitoredScheduledTaskLogItems;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use App\Services\ExternalBackups\LocalBackupPresenceCronMinute;
 use App\Services\ExternalBackups\LocalBackupPresenceManualReconciler;
@@ -61,6 +62,10 @@ class Kernel extends ConsoleKernel
     {
         $this->schedule = $schedule;
         $strictMinute = CarbonImmutable::now('UTC')->startOfMinute();
+        $strictDispatch = ExternalBackupInitialDispatch::enabled()
+            && Schema::hasTable('external_backup_rules')
+            && Schema::hasTable('external_backup_check_runs')
+            && Schema::hasColumn('external_backup_check_runs', 'initial_dispatch_not_before_utc');
 
         if (Schema::hasTable('tasks')) {
             // Get all tasks from the database
@@ -81,7 +86,7 @@ class Kernel extends ConsoleKernel
 
                 // F02 has its own isolated queue and no native SSH/download job.
                 if ($task->task_command === 'rconfig:check-external-backup') {
-                    if (config('external-backups.runtime_enabled', false) && config('external-backups.queue_enabled', false)) {
+                    if ($strictDispatch) {
                         $rule = ExternalBackupRule::query()
                             ->where('task_id', $task->id)
                             ->where('enabled', true)
@@ -130,6 +135,12 @@ class Kernel extends ConsoleKernel
             $schedule->job(new ExternalBackupExpirePendingJob, 'ExternalBackupChecks', 'redis_external_backups')
                 ->name('f02-expire-pending')
                 ->everyMinute();
+        }
+
+        if ($strictDispatch && Schema::hasTable('tasks')) {
+            $schedule->call(static function (): void {
+                app(ExternalBackupInitialDispatch::class)->reconcile();
+            })->name('f02-reconcile-initial')->everyMinute()->timezone('UTC')->withoutOverlapping(2);
         }
 
         if (LocalBackupPresenceSchedulePlanner::enabled()

@@ -344,6 +344,7 @@ jobs:
             RCONFIG_CUSTOM_BACKUP_NOTIFICATIONS_ENABLED=false RCONFIG_NATIVE_BACKUP_NOTIFICATIONS_ENABLED=false \
             RCONFIG_TELEGRAM_ENABLED=false RCONFIG_BACKUP_EMAIL_ENABLED=false RCONFIG_WHATSAPP_ENABLED=false \
             php tools/f02/queue/scheduled_receipt.php | tee "$RUNNER_TEMP/f02-scheduled-receipt.log"
+          grep -Fxq 'F02_STRICT_INITIAL_REDIS_LOSS_RECOVERED (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
           grep -Fxq 'F02 REAL_SCHEDULE_EVENT_HORIZON_NATIVE_RECEIPT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
           grep -Fxq 'F02_SCHEDULED_RECEIPT_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
 

@@ -8,6 +8,7 @@ use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Bus;
@@ -187,6 +188,7 @@ test('strict initial publication failure retains the original unobserved SQL occ
     expect($run->getRawOriginal('scheduled_at_utc'))->toBe($minute->format('Y-m-d H:i:s'));
     expect($run->getRawOriginal('deadline_at_utc'))->toBe($minute->addSeconds(120)->format('Y-m-d H:i:s'));
     expect($run->last_observed_at_utc)->toBeNull();
+    expect($run->getRawOriginal('initial_dispatch_not_before_utc'))->toBe($this->instant->addSeconds(55)->format('Y-m-d H:i:s'));
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
 
@@ -224,4 +226,74 @@ test('strict initial reservation never restarts observed or terminal occurrences
     $service->reserveAndDispatch($this->rule->id, $minute);
     expect($run->fresh()->getRawOriginal())->toBe($terminal);
     Queue::assertPushed(ExternalBackupStartObservationJob::class, 1);
+});
+
+test('strict recovery respects the shared cooldown and never rewrites an observed occurrence', function () {
+    $minute = $this->instant->startOfMinute();
+    $scheduler = app(ExternalBackupScheduledDispatch::class);
+    $recovery = app(ExternalBackupInitialDispatch::class);
+    $scheduler->reserveAndDispatch($this->rule->id, $minute);
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    $first = $run->getRawOriginal();
+    $scheduler->reserveAndDispatch($this->rule->id, $minute);
+    CarbonImmutable::setTestNow($this->instant->addSeconds(54));
+    $recovery->reconcile();
+    Queue::assertPushed(ExternalBackupStartObservationJob::class, 1);
+    expect($run->fresh()->getRawOriginal())->toBe($first);
+
+    CarbonImmutable::setTestNow($this->instant->addSeconds(55));
+    $recovery->reconcile();
+    $recovery->reconcile();
+    Queue::assertPushed(ExternalBackupStartObservationJob::class, 2);
+    expect($run->fresh()->getRawOriginal('deadline_at_utc'))->toBe($first['deadline_at_utc']);
+    expect($run->fresh()->getRawOriginal('initial_dispatch_not_before_utc'))->toBe($this->instant->addSeconds(110)->format('Y-m-d H:i:s'));
+    app()->call([new ExternalBackupStartObservationJob($this->rule->id, $minute->format('Y-m-d H:i:s')), 'handle']);
+    $observed = $run->fresh()->getRawOriginal();
+    $recovery->reconcile();
+    expect($run->fresh()->getRawOriginal())->toBe($observed);
+    Queue::assertPushed(ExternalBackupStartObservationJob::class, 2);
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
+});
+
+test('strict recovery skips inactive future expired and observed rows', function () {
+    $minute = $this->instant->startOfMinute();
+    $recovery = app(ExternalBackupInitialDispatch::class);
+    $run = ExternalBackupCheckRun::create([
+        'rule_id' => $this->rule->id,
+        'device_id' => $this->device->id,
+        'scheduled_at_utc' => $minute->format('Y-m-d H:i:s'),
+        'deadline_at_utc' => $minute->addSeconds(120)->format('Y-m-d H:i:s'),
+    ]);
+    $this->task->update(['is_paused' => 1]);
+    $recovery->reconcile();
+    $this->task->update(['is_paused' => 0]);
+    $this->rule->update(['enabled' => false]);
+    $recovery->reconcile();
+    $this->rule->update(['enabled' => true]);
+    $this->rule->activated_at_utc = $minute->addMinute()->format('Y-m-d H:i:s');
+    $this->rule->save();
+    $recovery->reconcile();
+    $this->rule->activated_at_utc = null;
+    $this->rule->save();
+    CarbonImmutable::setTestNow($minute->subSecond());
+    $recovery->reconcile();
+    CarbonImmutable::setTestNow($minute->addSeconds(120));
+    $recovery->reconcile();
+    expect($run->fresh()->getRawOriginal('initial_dispatch_not_before_utc'))->toBeNull();
+    Queue::assertNothingPushed();
+});
+
+test('strict recovery refuses a saturated queue without reserving rows', function () {
+    $minute = $this->instant->startOfMinute();
+    $run = ExternalBackupCheckRun::create([
+        'rule_id' => $this->rule->id,
+        'device_id' => $this->device->id,
+        'scheduled_at_utc' => $minute->format('Y-m-d H:i:s'),
+        'deadline_at_utc' => $minute->addSeconds(120)->format('Y-m-d H:i:s'),
+    ]);
+    Queue::shouldReceive('connection')->once()->with('redis_external_backups')->andReturnSelf();
+    Queue::shouldReceive('size')->once()->with('ExternalBackupChecks')->andReturn(100);
+    Bus::shouldReceive('dispatch')->never();
+    app(ExternalBackupInitialDispatch::class)->reconcile();
+    expect($run->fresh()->getRawOriginal('initial_dispatch_not_before_utc'))->toBeNull();
 });
