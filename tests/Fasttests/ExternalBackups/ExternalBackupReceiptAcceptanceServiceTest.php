@@ -362,3 +362,15 @@ test('F02 UTC casts normalize offset dates and retain null observations', functi
         date_default_timezone_set($previousTimezone);
     }
 });
+
+test('strict receipt refuses a stale candidate observation generation', function () {
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $when = $this->scheduled->addSeconds(14);
+    $snapshot = $run->fresh()->getRawOriginal();
+    expect(fn () => $this->acceptance->accept($run->id, $when, 'backup_20261123.cfg', $this->evidence, $this->scheduled->addSeconds(12)->getTimestamp()))->toThrow(DomainException::class);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+    $saved = $this->acceptance->accept($run->id, $when, 'backup_20261123.cfg', $this->evidence, $this->scheduled->addSeconds(13)->getTimestamp());
+    expect($saved->status)->toBe('success');
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+});

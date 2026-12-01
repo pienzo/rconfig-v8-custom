@@ -7,6 +7,7 @@ use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
+use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Queue;
 
@@ -69,6 +70,8 @@ beforeEach(function () {
     $this->prior = app(ExternalBackupDirectoryScanner::class)->scan(
         $this->root, $this->device->id, $this->rule->filename_pattern, $this->rule->pattern_mode
     );
+    $this->run->stability_baseline = app(ExternalBackupObservationPolicy::class)->baseline($this->prior, $this->instant->getTimestamp());
+    $this->run->save();
 });
 
 afterEach(function () {
@@ -103,32 +106,32 @@ afterEach(function () {
     }
 });
 
-function f02RunWithRealNative(ExternalBackupCheckRun $run, array $prior, CarbonImmutable $instant): void
+function f02RunWithRealNative(ExternalBackupCheckRun $run, CarbonImmutable $instant): void
 {
     CarbonImmutable::setTestNow($instant->addSeconds(4));
     app()->call([new ExternalBackupFollowUpObservationJob(
         $run->id,
-        $prior,
+        [],
         $instant->format('Y-m-d H:i:s')
     ), 'handle']);
 }
 
 test('real compiled Linux verifier reaches exactly one persisted receipt and success', function () {
-    f02RunWithRealNative($this->run, $this->prior, $this->instant);
+    f02RunWithRealNative($this->run, $this->instant);
 
     expect($this->run->fresh()->status)->toBe('success');
     expect($this->run->fresh()->reason)->toBe('verified_file_receipt');
     expect($this->run->fresh()->receipt)->not->toBeNull();
     expect(ExternalBackupFileReceipt::count())->toBe(1);
 
-    f02RunWithRealNative($this->run, $this->prior, $this->instant);
+    f02RunWithRealNative($this->run, $this->instant);
     expect($this->run->fresh()->status)->toBe('success');
     expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
 
 test('real compiled Linux verifier cannot produce success with receipt gate disabled', function () {
     config()->set('external-backups.receipt_acceptance_enabled', false);
-    f02RunWithRealNative($this->run, $this->prior, $this->instant);
+    f02RunWithRealNative($this->run, $this->instant);
 
     expect($this->run->fresh()->status)->toBe('pending');
     expect($this->run->fresh()->reason)->toBe('requires_safe_open');
@@ -137,7 +140,7 @@ test('real compiled Linux verifier cannot produce success with receipt gate disa
 
 test('real compiled Linux verifier cannot produce success after finalization approval is withdrawn', function () {
     config()->set('external-backups.finalization_approved', false);
-    f02RunWithRealNative($this->run, $this->prior, $this->instant);
+    f02RunWithRealNative($this->run, $this->instant);
 
     expect($this->run->fresh()->status)->toBe('pending');
     expect($this->run->fresh()->reason)->toBe('requires_safe_open');
@@ -150,7 +153,7 @@ test('replacing the observed file with an untrusted symlink cannot produce succe
     unlink($this->file);
     symlink($this->outside, $this->file);
 
-    f02RunWithRealNative($this->run, $this->prior, $this->instant);
+    f02RunWithRealNative($this->run, $this->instant);
 
     expect($this->run->fresh()->status)->toBe('pending');
     expect(ExternalBackupFileReceipt::count())->toBe(0);

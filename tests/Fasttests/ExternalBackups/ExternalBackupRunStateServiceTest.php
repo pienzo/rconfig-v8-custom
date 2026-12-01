@@ -248,3 +248,14 @@ test('non-continuing observation clears baseline and legacy metadata does not in
     expect($this->service->recordContinuingPending($this->run->id, $this->second, 'missing', null, $scan)->stability_baseline)->not->toBeNull();
     expect($this->service->recordPending($this->run->id, $this->second->addSecond(), 'requires_safe_open', 'synthetic.cfg')->stability_baseline)->toBeNull();
 });
+
+test('strict follow-up generation is fenced again inside the SQL transition', function () {
+    $scan = ['directory_present' => false, 'scanned_entries' => 0, 'files' => []];
+    $initial = $this->service->recordInitialPending($this->run->id, $this->first, 'missing', null, $scan);
+    $generation = $initial->stability_baseline['generation'];
+    $next = $this->service->advanceFollowUp($initial->id, $generation, $this->second, 'missing', null, $scan);
+    $snapshot = $next->getRawOriginal();
+    expect(fn () => $this->service->advanceFollowUp($initial->id, $generation, $this->second->addSecond(), 'access', null, $scan))->toThrow(DomainException::class);
+    expect(fn () => $this->service->advanceFollowUp($initial->id, $generation, $this->deadline, 'deadline_elapsed', null, terminal: true))->toThrow(DomainException::class);
+    expect($initial->fresh()->getRawOriginal())->toBe($snapshot);
+});

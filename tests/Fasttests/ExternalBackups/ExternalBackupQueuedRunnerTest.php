@@ -80,6 +80,8 @@ test('F02 scheduled first observation claims a durable pending occurrence and qu
     expect($run->fresh()->toArray())->not->toHaveKey('stability_baseline');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
     Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, fn ($job) => $job->previousScan === []
+        && $job->previousObservedAtUtc === $this->instant->format('Y-m-d H:i:s'));
 
     // Duplicate queue delivery must not create another occurrence.
     app()->call([$start, 'handle']);
@@ -318,5 +320,46 @@ test('strict initial baseline survives failure publishing its delayed follow-up'
     expect($run->getRawOriginal('last_observed_at_utc'))->toBe($this->instant->format('Y-m-d H:i:s'));
     expect($run->stability_baseline['observed_at'])->toBe($this->instant->getTimestamp());
     expect($run->stability_baseline['scan']['files'][0]['filename'])->toBe('synthetic_durable.cfg');
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('strict follow-up uses SQL evidence and ignores stale and altered queue payloads', function () {
+    $start = new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant));
+    app()->call([$start, 'handle']);
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    $snapshot = $run->getRawOriginal();
+    $instant = $this->instant->format('Y-m-d H:i:s');
+    $altered = new ExternalBackupFollowUpObservationJob($run->id, ['untrusted' => 'not scanner metadata'], $instant);
+    CarbonImmutable::setTestNow($this->instant->addSecond());
+    app()->call([$altered, 'handle']);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    CarbonImmutable::setTestNow($this->instant->addSeconds(3));
+    app()->call([$altered, 'handle']);
+    $next = $run->fresh();
+    expect($next->reason)->toBe('missing');
+    expect($next->stability_baseline['generation'])->toBe($this->instant->addSeconds(3)->getTimestamp());
+    $snapshot = $next->getRawOriginal();
+    CarbonImmutable::setTestNow($this->instant->addSeconds(6));
+    app()->call([$altered, 'handle']);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 2);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('legacy null or corrupt baseline cannot be reconstructed from a queued scan', function () {
+    $start = new ExternalBackupStartObservationJob($this->rule->id, f02RunStartInstant($this->instant));
+    app()->call([$start, 'handle']);
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    $valid = $run->stability_baseline;
+    $job = new ExternalBackupFollowUpObservationJob($run->id, $valid['scan'], $this->instant->format('Y-m-d H:i:s'));
+    CarbonImmutable::setTestNow($this->instant->addSeconds(3));
+    foreach ([null, [...$valid, 'version' => 2], [...$valid, 'generation' => $valid['generation'] + 1]] as $invalid) {
+        $run->stability_baseline = $invalid;
+        $run->save();
+        $snapshot = $run->fresh()->getRawOriginal();
+        app()->call([$job, 'handle']);
+        expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    }
+    Queue::assertPushed(ExternalBackupFollowUpObservationJob::class, 1);
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });

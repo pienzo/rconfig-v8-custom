@@ -53,6 +53,17 @@ final class ExternalBackupRunStateService
     }
 
     /**
+     * A follow-up can advance only the generation it actually observed.
+     * This check is repeated under the same row lock as the transition.
+     *
+     * @param  array<string, mixed>|null  $scan
+     */
+    public function advanceFollowUp(int $runId, int $expectedGeneration, CarbonImmutable $observedAt, string $reason, ?string $filename, ?array $scan = null, bool $terminal = false): ExternalBackupCheckRun
+    {
+        return $this->transition($runId, $observedAt, $reason, $filename, $terminal, false, $scan, $expectedGeneration);
+    }
+
+    /**
      * Fail an uncompleted occurrence only when its deadline has elapsed.
      * A repeat expiration returns the original terminal row unchanged.
      */
@@ -62,7 +73,7 @@ final class ExternalBackupRunStateService
     }
 
     /** @param  array<string, mixed>|null  $scan */
-    private function transition(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, bool $terminal, bool $initialOnly = false, ?array $scan = null): ExternalBackupCheckRun
+    private function transition(int $runId, CarbonImmutable $observedAt, string $reason, ?string $filename, bool $terminal, bool $initialOnly = false, ?array $scan = null, ?int $expectedGeneration = null): ExternalBackupCheckRun
     {
         $utc = $observedAt->setTimezone('UTC');
 
@@ -81,7 +92,7 @@ final class ExternalBackupRunStateService
 
         $baseline = $scan === null ? null : (new ExternalBackupObservationPolicy)->baseline($scan, $utc->getTimestamp());
 
-        return DB::transaction(function () use ($runId, $utc, $reason, $filename, $terminal, $initialOnly, $baseline): ExternalBackupCheckRun {
+        return DB::transaction(function () use ($runId, $utc, $reason, $filename, $terminal, $initialOnly, $baseline, $expectedGeneration): ExternalBackupCheckRun {
             $run = ExternalBackupCheckRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
 
             // Another component must never complete the receipt or success path.
@@ -110,6 +121,12 @@ final class ExternalBackupRunStateService
             $deadline = $this->utcFromSql($run->getRawOriginal('deadline_at_utc'));
             $last = $run->getRawOriginal('last_observed_at_utc');
             $lastAt = $last === null ? null : $this->utcFromSql($last);
+
+            if ($expectedGeneration !== null && ($lastAt === null || $lastAt->getTimestamp() !== $expectedGeneration
+                || $utc->lessThanOrEqualTo($lastAt)
+                || (new ExternalBackupObservationPolicy)->readBaseline($run->stability_baseline, $expectedGeneration) === null)) {
+                throw new DomainException('Stale or invalid external backup follow-up generation.');
+            }
 
             if ($deadline->lessThanOrEqualTo($scheduled) || $utc->lessThan($scheduled)) {
                 throw new DomainException('Observation is outside the valid scheduled window.');
