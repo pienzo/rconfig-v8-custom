@@ -163,17 +163,15 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                 $reason = 'requires_safe_open';
                 $wait = false;
 
-                // Deliberately OFF until the operator-approved finalization
-                // boundary, file identity and staging tests establish trust.
-                // Record the validated two-pass candidate before attempting
-                // the atomic receipt+SUCCESS transaction.
-                if (config('external-backups.receipt_acceptance_enabled', false) === true) {
-                    $runStates->advanceFollowUp($run->id, $generation, $now, $reason, $filename);
-
+                // A deliberately disabled gate leaves a diagnostic candidate,
+                // but an attempted finalization must not discard the recoverable
+                // generation before receipt and SUCCESS commit together.
+                if (config('external-backups.receipt_acceptance_enabled', false) === true
+                    && config('external-backups.finalization_approved', false) === true) {
                     try {
                         $acceptedAt = CarbonImmutable::now('UTC')->startOfSecond();
                         if ($acceptedAt->greaterThanOrEqualTo($deadline)) {
-                            $runStates->expire($run->id, $acceptedAt, 'deadline_elapsed', $filename);
+                            $runStates->advanceFollowUp($run->id, $generation, $acceptedAt, 'deadline_elapsed', $filename, terminal: true);
 
                             return;
                         }
@@ -181,10 +179,10 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                             throw new DomainException('F02 clock moved backwards before receipt acceptance.');
                         }
 
-                        $receipts->accept($run->id, $acceptedAt, $filename, $evidence, $now->getTimestamp());
+                        $receipts->acceptObserved($run->id, $generation, $now, $acceptedAt, $filename, $scan, $evidence);
                     } catch (DomainException|InvalidArgumentException|RuntimeException) {
-                        // Refusal must never be converted into SUCCESS.
-                        // Leave pending for the deadline sweeper to fail.
+                        // Refusal or rollback retains the original generation;
+                        // recovery must scan and verify again, never replay a digest.
                     }
 
                     return;

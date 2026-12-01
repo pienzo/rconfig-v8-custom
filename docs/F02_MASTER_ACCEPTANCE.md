@@ -86,3 +86,7 @@ Pinned source reviewed: `e12c927b20897b27578afda62359ba6dcedf40e7`. #334 accepte
 ### Strict follow-up recovery R04.B (candidate #355)
 
 #354 accepted 14/14, merged `45503de614f9dd28ea7ceaa0a5fc92f7b26fe201`. R04.B shares normal/recovery publication through generation CAS and private 55-second cooldown after eligible delivery. Bounded scheduler recovery checks current SQL baseline, original deadline, quiet window and active rule/task. Hosted isolated follow-up queue loss after actual initial worker and recovery before Horizon receipt; migration allowlist 82→93. No candidate-finalization recovery, actual Redis daemon outage, real concurrency or release approval. Exact-head CI required.
+
+### Strict atomic finalization R04.C (candidate #357)
+
+#356 corrected head accepted 21/21, merged `4ba3808509a0a3cca2a4bbae4b22b52812b1ed93`. R04.C eliminates committed intermediate candidate from the strict worker success path. SQL-locked baseline generation, current rule and two-observation policy and descriptor identity are revalidated before the existing atomic receipt/SUCCESS transaction; failed attempts preserve recoverable baseline and cooldown. No raw digest persisted; explicit gate-off diagnostic path and trusted internal regression path retained. SQL fault injection and generation/identity tests; actual SIGKILL of production finalization remains a separate gate. No schema change or deployment; exact-head CI required.
