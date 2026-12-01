@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-12-01 — Strict UTC persistence accepted; strict scheduler DST candidate (STEPS 342.D–343)
+
+- #344 exact head `3bba9725b8c8d6e61cdffff7b0ea1543d86335d1` accepted 11/11 across four workflows; merged `e7ecc07eb84a221d6e04f34709086856cda7f30a`, identical tree `3314b047b877d5c1e192cc61e8f3d578c6fc4e06`; #343 closed. PHP job 142250040680: 2157 passed/10488 assertions/10 skipped; separate compiled helper 5/19; real MySQL lock and SFTP scheduled receipt markers retained; Vitest 452/452. No historical timestamp repair, independent review or VM changes.
+- #345 candidate: strict Kernel uses a named UTC every-minute event and actual local minute matcher shared with Local Presence. Captured UTC job minute retained; cron/timezone refusal, no spring-gap shift, both real autumn minutes. Existing hosted strict scheduler probe now checks filters as well as isDue; API explicitly labels technical tick, not next backup prediction. Actual Kernel event tests use controlled clock and queue fake. No native download, Local Presence, schema, recovery or gate changes. Exact-head CI required. Strict durable recovery, MariaDB contention, operational handoff and F03/F04 remain open; no VM/main/release changes.
+
 ## 2026-11-30 — Real receipt contention accepted; strict UTC persistence candidate (STEPS 341.D–342)
 
 - #342 exact head `2ca7f5b7b73dbb18c7eb21618dbeea389440f1c9` accepted 5/5, merged `ecb1a6a534cd3724079e5af80879798aee590689`, identical tree `afc8c185cb398b8cfe1c0f80a43015bb03e638f7`; #341 closed. Job 142213981930 actual MySQL 8 row wait markers 22:02:07/13 UTC: timely receipt, late refusal and cleanup; PHP 2152 passed/10392 assertions/10 skipped, compiled helper 5/19, Vitest 452/452. Not MariaDB-specific or physical COMMIT deadline evidence. No independent review or VM changes.

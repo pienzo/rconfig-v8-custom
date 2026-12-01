@@ -60,3 +60,31 @@ test('list exposes the same next run with an explicit UTC offset without changin
         'timezone' => 'Europe/Rome',
     ]);
 });
+
+test('list labels the strict external backup minute tick without predicting a backup time', function () {
+    $event = new class
+    {
+        public string $command = 'synthetic:schedule';
+        public string $expression = '* * * * *';
+        public string $description = 'f02-external-backup-42';
+        public string $timezone = 'UTC';
+
+        public function nextRunDate(): DateTimeImmutable
+        {
+            return new DateTimeImmutable('2026-10-25T01:30:00+00:00');
+        }
+    };
+    $schedule = Mockery::mock(Schedule::class);
+    $schedule->shouldReceive('events')->once()->andReturn([$event]);
+    app()->instance(Schedule::class, $schedule);
+
+    $response = (new ScheduleController)->list();
+    $data = json_decode($response->getContent(), true);
+    expect($response->getStatusCode())->toBe(200);
+    expect($data['scheduled_tasks'][0])->toMatchArray([
+        'description' => 'f02-external-backup-42 — minute tick (cron-filtered; not next backup time)',
+        'expression' => '* * * * *',
+        'timezone' => 'UTC',
+        'next_run_iso' => '2026-10-25T01:30:00+00:00',
+    ]);
+});

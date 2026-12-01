@@ -149,7 +149,7 @@ try {
     foreach ($rules as $index => $rule) {
         $name = 'f02-external-backup-' . $rule->id;
         $matches = array_values(array_filter($schedule->events(), static fn ($event): bool => $event->description === $name));
-        scheduledReceiptCheck(count($matches) === 1 && $matches[0]->isDue($app), 'actual due F02 event');
+        scheduledReceiptCheck(count($matches) === 1 && $matches[0]->isDue($app) && $matches[0]->filtersPass($app), 'actual due F02 event');
         $events[$index] = $matches[0];
     }
 

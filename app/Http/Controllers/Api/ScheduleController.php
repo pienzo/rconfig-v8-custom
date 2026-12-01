@@ -15,11 +15,15 @@ class ScheduleController extends Controller
 
             $events = collect($schedule->events())->map(function ($event) {
                 $nextRun = $event->nextRunDate();
+                $description = $event->description ?? 'No description';
+                if (preg_match('/\Af02-external-backup-[0-9]+\z/', $description) === 1) {
+                    $description .= ' — minute tick (cron-filtered; not next backup time)';
+                }
 
                 return [
                     'command' => $event->command ?? $event->getSummaryForDisplay(),
                     'expression' => $event->expression,
-                    'description' => $event->description ?? 'No description',
+                    'description' => $description,
                     'next_run' => $nextRun->format('Y-m-d H:i:s'),
                     'next_run_iso' => $nextRun->format(DATE_ATOM),
                     'timezone' => $event->timezone ?? config('app.timezone'),
