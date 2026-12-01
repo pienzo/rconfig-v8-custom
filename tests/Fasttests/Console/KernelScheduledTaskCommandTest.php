@@ -1,12 +1,17 @@
 <?php
 
+use App\Jobs\ExternalBackupStartObservationJob;
+use App\Models\Device;
+use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\LocalBackupPresenceOccurrenceClaim;
+use Carbon\CarbonImmutable;
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
 
 beforeEach(function () {
     $this->beginTransaction();
@@ -189,3 +194,83 @@ test('manual presence reconciliation is separately gated and follows scheduled r
     config(['rConfig.is_demo' => true]);
     expect($events())->toBeEmpty();
 });
+
+test('strict scheduler matches actual local wall minutes and preserves UTC job identity', function (array $ticks, array $expected) {
+    $oldTimezone = config('app.timezone');
+    $oldRuntime = config('external-backups.runtime_enabled');
+    $oldQueue = config('external-backups.queue_enabled');
+    $previousTimezone = date_default_timezone_get();
+    config([
+        'app.timezone' => 'Europe/Rome',
+        'external-backups.runtime_enabled' => true,
+        'external-backups.queue_enabled' => true,
+    ]);
+    date_default_timezone_set('Europe/Rome');
+    Queue::fake();
+    try {
+        $device = Device::factory()->create();
+        $task = Task::factory()->create([
+            'task_command' => 'rconfig:check-external-backup',
+            'task_cron' => '30 2 * * *',
+            'is_paused' => 0,
+        ]);
+        $rule = ExternalBackupRule::create([
+            'task_id' => $task->id,
+            'device_id' => $device->id,
+            'pattern_mode' => 'glob',
+            'filename_pattern' => 'synthetic.cfg',
+            'enabled' => true,
+        ]);
+        foreach ($ticks as $tick) {
+            CarbonImmutable::setTestNow(CarbonImmutable::parse($tick, 'UTC'));
+            $events = scheduledTaskCommandEvents()->filter(
+                fn (Event $event) => $event->description === 'f02-external-backup-' . $rule->id
+            );
+            expect($events)->toHaveCount(1);
+            $event = $events->first();
+            expect($event->expression)->toBe('* * * * *');
+            expect($event->isDue(app()))->toBeTrue();
+            expect($event->filtersPass(app()))->toBe(in_array($tick, $expected, true));
+            if ($event->filtersPass(app())) {
+                $event->run(app());
+            }
+        }
+        Queue::assertPushed(ExternalBackupStartObservationJob::class, count($expected));
+        $actual = Queue::pushed(ExternalBackupStartObservationJob::class)
+            ->map(static fn (ExternalBackupStartObservationJob $job): array => [$job->ruleId, $job->scheduledAtUtc, $job->queue, $job->connection])
+            ->all();
+        expect($actual)->toBe(array_map(static fn (string $tick): array => [$rule->id, $tick, 'ExternalBackupChecks', 'redis_external_backups'], $expected));
+
+        $task->update(['is_paused' => 1]);
+        expect(scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id))->toBeEmpty();
+        $task->update(['is_paused' => 0]);
+        $rule->update(['enabled' => false]);
+        expect(scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id))->toBeEmpty();
+        $rule->update(['enabled' => true]);
+        $task->update(['task_cron' => 'invalid cron']);
+        expect(scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id))->toBeEmpty();
+        $task->update(['task_cron' => '30 2 * * *']);
+        config(['app.timezone' => 'Invalid/Timezone']);
+        expect(scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id))->toBeEmpty();
+        config(['app.timezone' => 'Europe/Rome', 'external-backups.queue_enabled' => false]);
+        expect(scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id))->toBeEmpty();
+    } finally {
+        CarbonImmutable::setTestNow();
+        date_default_timezone_set($previousTimezone);
+        config([
+            'app.timezone' => $oldTimezone,
+            'external-backups.runtime_enabled' => $oldRuntime,
+            'external-backups.queue_enabled' => $oldQueue,
+        ]);
+        app()->forgetInstance(Schedule::class);
+    }
+})->with([
+    'spring gap' => [
+        ['2026-03-28 01:30:00', '2026-03-29 00:30:00', '2026-03-29 01:00:00', '2026-03-29 01:30:00', '2026-03-30 00:30:00'],
+        ['2026-03-28 01:30:00', '2026-03-30 00:30:00'],
+    ],
+    'autumn fold' => [
+        ['2026-10-25 00:29:00', '2026-10-25 00:30:00', '2026-10-25 01:29:00', '2026-10-25 01:30:00', '2026-10-25 02:30:00'],
+        ['2026-10-25 00:30:00', '2026-10-25 01:30:00'],
+    ],
+]);

@@ -10,6 +10,7 @@ use App\Jobs\TaskDownloadRun;
 use App\Models\ExternalBackupRule;
 use App\Models\MonitoredScheduledTaskLogItems;
 use App\Models\Task;
+use App\Services\ExternalBackups\LocalBackupPresenceCronMinute;
 use App\Services\ExternalBackups\LocalBackupPresenceManualReconciler;
 use App\Services\ExternalBackups\LocalBackupPresenceOccurrenceClaim;
 use App\Services\ExternalBackups\LocalBackupPresencePendingReconciler;
@@ -18,6 +19,9 @@ use App\Services\Notifications\ExternalBackupNotificationReconciler;
 use App\Services\Notifications\NativeBackupNotificationReconciler;
 use App\Traits\LogsTaskActivity;
 use Carbon\CarbonImmutable;
+use Cron\CronExpression;
+use DateTimeZone;
+use Exception;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
 use Illuminate\Support\Facades\Log;
@@ -56,6 +60,7 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule)
     {
         $this->schedule = $schedule;
+        $strictMinute = CarbonImmutable::now('UTC')->startOfMinute();
 
         if (Schema::hasTable('tasks')) {
             // Get all tasks from the database
@@ -83,10 +88,30 @@ class Kernel extends ConsoleKernel
                             ->first();
 
                         if ($rule !== null) {
-                            $scheduledAt = CarbonImmutable::now('UTC')->startOfMinute()->format('Y-m-d H:i:s');
-                            $schedule->job(new ExternalBackupStartObservationJob($rule->id, $scheduledAt), 'ExternalBackupChecks', 'redis_external_backups')
+                            $cron = implode(' ', $task->task_cron);
+                            $timezone = (string) config('app.timezone', 'UTC');
+                            if (count($task->task_cron) !== 5 || ! CronExpression::isValidExpression($cron)) {
+                                Log::warning('Strict external backup scheduler refused a cron expression.', ['rule_id' => $rule->id]);
+
+                                continue;
+                            }
+
+                            try {
+                                $timezone = (new DateTimeZone($timezone))->getName();
+                            } catch (Exception) {
+                                Log::warning('Strict external backup scheduler refused a timezone.', ['rule_id' => $rule->id]);
+
+                                continue;
+                            }
+
+                            // Match real local wall minutes, including both autumn
+                            // offsets, without fabricating a spring-gap occurrence.
+                            $due = LocalBackupPresenceCronMinute::matches(new CronExpression($cron), $strictMinute, $timezone);
+                            $schedule->job(new ExternalBackupStartObservationJob($rule->id, $strictMinute->format('Y-m-d H:i:s')), 'ExternalBackupChecks', 'redis_external_backups')
                                 ->name('f02-external-backup-' . $rule->id)
-                                ->cron(implode(' ', $task->task_cron));
+                                ->everyMinute()
+                                ->timezone('UTC')
+                                ->when(static fn (): bool => $due);
                         }
                     }
 
