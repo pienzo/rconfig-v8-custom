@@ -153,6 +153,7 @@ final class ExternalBackupRunStateService
             $run->matched_filename = $filename;
             $run->last_observed_at_utc = $instant;
             $run->stability_baseline = $baseline;
+            $run->followup_dispatch_not_before_utc = null;
 
             if ($run->getRawOriginal('first_observed_at_utc') === null) {
                 $run->first_observed_at_utc = $instant;

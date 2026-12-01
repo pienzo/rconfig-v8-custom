@@ -135,7 +135,7 @@ try {
             'filename_pattern' => $sftp ? 'backup.cfg' : 'synthetic_*.cfg',
             'minimum_bytes' => $mixed && $index === 2 ? 1048576 : 1,
             'quiet_seconds' => 2,
-            'deadline_seconds' => $mixed && $index === 2 ? 120 : 180,
+            'deadline_seconds' => ! $sftp ? 300 : ($mixed && $index === 2 ? 120 : 180),
             'clock_skew_seconds' => 5,
             'enabled' => true,
         ]);
@@ -272,6 +272,38 @@ try {
             && $recovered['last_observed_at_utc'] === null
             && $recovered['initial_dispatch_not_before_utc'] > $identity['initial_dispatch_not_before_utc'], 'real queue loss recovered exactly one publication');
         echo "F02_STRICT_INITIAL_REDIS_LOSS_RECOVERED (SYNTHETIC_ONLY)\n";
+
+        // Run exactly one real initial worker, then remove its delayed job
+        // from the same guarded disposable queue before Horizon is started.
+        $initialWorker = new Process([PHP_BINARY, 'artisan', 'queue:work', 'redis_external_backups', '--queue=ExternalBackupChecks', '--once', '--tries=1', '--timeout=90'], $root, null, null, 30);
+        $initialWorker->run();
+        scheduledReceiptCheck($initialWorker->isSuccessful() && $queue->size('ExternalBackupChecks') === 1, 'real initial worker and delayed follow-up');
+        $observed = $before->fresh();
+        $snapshot = $observed->getRawOriginal();
+        $lease = CarbonImmutable::parse($snapshot['followup_dispatch_not_before_utc'], 'UTC');
+        scheduledReceiptCheck(is_array($observed->stability_baseline) && $lease->isFuture(), 'durable follow-up generation and cooldown');
+        $queue->clear('ExternalBackupChecks');
+        scheduledReceiptCheck($queue->size('ExternalBackupChecks') === 0, 'synthetic follow-up Redis delivery lost');
+        $recovery = array_values(array_filter($schedule->events(), static fn ($event): bool => $event->description === 'f02-reconcile-followup'));
+        scheduledReceiptCheck(count($recovery) === 1, 'real follow-up recovery event');
+        $recovery[0]->run($app);
+        scheduledReceiptCheck($queue->size('ExternalBackupChecks') === 0 && $before->fresh()->getRawOriginal() === $snapshot, 'follow-up cooldown prevents early recovery');
+        $waitUntil = microtime(true) + 60;
+        while (CarbonImmutable::now('UTC')->lessThan($lease)) {
+            scheduledReceiptCheck(microtime(true) < $waitUntil, 'bounded real follow-up cooldown');
+            usleep(200000);
+        }
+        $recovery[0]->run($app);
+        $recovery[0]->run($app);
+        $recovered = $before->fresh();
+        $after = $recovered->getRawOriginal();
+        scheduledReceiptCheck($queue->size('ExternalBackupChecks') === 1
+            && $after['scheduled_at_utc'] === $snapshot['scheduled_at_utc']
+            && $after['deadline_at_utc'] === $snapshot['deadline_at_utc']
+            && $after['last_observed_at_utc'] === $snapshot['last_observed_at_utc']
+            && $recovered->stability_baseline == $observed->stability_baseline
+            && $after['followup_dispatch_not_before_utc'] > $snapshot['followup_dispatch_not_before_utc'], 'real follow-up loss recovered same generation exactly once');
+        echo "F02_STRICT_FOLLOWUP_REDIS_LOSS_RECOVERED (SYNTHETIC_ONLY)\n";
     }
 
     // Existing single-worker supervisor configuration, dedicated test Redis.
@@ -335,7 +367,7 @@ try {
         foreach ($rules as $index => $rule) {
             $run = ExternalBackupCheckRun::where('rule_id', $rule->id)->sole();
             scheduledReceiptCheck((int) $run->device_id === (int) $devices[$index]->id, 'exact occurrence device');
-            scheduledReceiptCheck($run->stability_baseline === null, 'terminal baseline cleared');
+            scheduledReceiptCheck($run->stability_baseline === null && $run->getRawOriginal('followup_dispatch_not_before_utc') === null, 'terminal baseline and cooldown cleared');
             $failure = $mixed && $index === 2;
             if ($failure) {
                 scheduledReceiptCheck($run->status === 'failed' && $run->reason === 'undersized'

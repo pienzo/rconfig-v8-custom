@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupRule;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
+use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
 use App\Services\ExternalBackups\ExternalBackupRunStateService;
@@ -210,8 +211,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
             ];
 
             $runStates->advanceFollowUp($run->id, $generation, $now, $reason, $filename, $snapshot);
-            self::dispatch($run->id, [], $now->format('Y-m-d H:i:s'))
-                ->delay(now()->addSeconds((int) $rule->quiet_seconds));
+            app(ExternalBackupFollowUpDispatch::class)->publish($run->id, $now->format('Y-m-d H:i:s'));
         } else {
             $runStates->advanceFollowUp($run->id, $generation, $now, $reason, $filename);
         }

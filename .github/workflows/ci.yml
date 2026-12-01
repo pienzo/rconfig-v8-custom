@@ -162,7 +162,9 @@ jobs:
   tests:
     name: Tests (Unit + Fasttests)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Hosted integration probes include real deadlines, retries and worker timeouts.
+    # Keep their individual safety limits; budget the complete aggregate job.
+    timeout-minutes: 90
 
     env:
       # Forces custom_chown()'s suppressed-vs-loud branch (app/Http/Helpers.php) for
@@ -345,6 +347,7 @@ jobs:
             RCONFIG_TELEGRAM_ENABLED=false RCONFIG_BACKUP_EMAIL_ENABLED=false RCONFIG_WHATSAPP_ENABLED=false \
             php tools/f02/queue/scheduled_receipt.php | tee "$RUNNER_TEMP/f02-scheduled-receipt.log"
           grep -Fxq 'F02_STRICT_INITIAL_REDIS_LOSS_RECOVERED (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
+          grep -Fxq 'F02_STRICT_FOLLOWUP_REDIS_LOSS_RECOVERED (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
           grep -Fxq 'F02 REAL_SCHEDULE_EVENT_HORIZON_NATIVE_RECEIPT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
           grep -Fxq 'F02_SCHEDULED_RECEIPT_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-scheduled-receipt.log"
 

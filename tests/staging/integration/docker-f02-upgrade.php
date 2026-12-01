@@ -79,6 +79,7 @@ $expected = [
     '2026_11_26_020000_add_dispatch_cooldown_to_local_backup_presence_manual_sessions',
     '2026_12_01_090000_add_initial_dispatch_cooldown_to_external_backup_check_runs',
     '2026_12_01_110000_add_stability_baseline_to_external_backup_check_runs',
+    '2026_12_01_140000_add_followup_dispatch_cooldown_to_external_backup_check_runs',
 ];
 $tables = ['local_backup_presence_rules', 'local_backup_presence_runs',
     'local_backup_presence_activation_lock', 'local_backup_presence_manual_sessions'];
@@ -149,7 +150,7 @@ if ($phase === 'seed') {
 upgradeCheck(is_file($statePath) && ! is_link($statePath) && fileowner($statePath) === 1000
     && (fileperms($statePath) & 0777) === 0600, 'owned protected state file');
 $saved = json_decode((string) file_get_contents($statePath), true, 512, JSON_THROW_ON_ERROR);
-upgradeCheck(count($files) === 92 && count($saved['files']) === 82
+upgradeCheck(count($files) === 93 && count($saved['files']) === 82
     && array_intersect_key($files, $saved['files']) === $saved['files']
     && array_keys(array_diff_key($files, $saved['files'])) === $expected, 'exact additive migration file allowlist');
 $assertPreserved = static function () use ($saved, $coreState, $redisKey, $emptyOtherLedgers): void {
@@ -162,9 +163,9 @@ $assertPreserved = static function () use ($saved, $coreState, $redisKey, $empty
 };
 $assertUpgraded = static function () use ($ledger, $saved, $expected, $tables, $assertPreserved): void {
     $rows = $ledger();
-    upgradeCheck(count($rows) === 92 && array_slice($rows, 0, 82) === $saved['ledger']
+    upgradeCheck(count($rows) === 93 && array_slice($rows, 0, 82) === $saved['ledger']
         && array_column(array_slice($rows, 82), 'migration') === $expected
-        && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'original ledger and exact ten additions');
+        && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'original ledger and exact eleven additions');
     foreach ($tables as $table) {
         upgradeCheck(Schema::hasTable($table), 'new table exists ' . $table);
         if ($table !== 'local_backup_presence_activation_lock') {
@@ -176,7 +177,7 @@ $assertUpgraded = static function () use ($ledger, $saved, $expected, $tables, $
     upgradeCheck(Schema::hasColumns('local_backup_presence_runs', ['criteria_snapshot', 'directory_identity', 'stability_baseline', 'dispatch_not_before_utc'])
         && Schema::hasColumns('local_backup_presence_rules', ['scheduler_checked_minute_utc', 'scheduler_revision'])
         && Schema::hasColumn('local_backup_presence_manual_sessions', 'dispatch_not_before')
-        && Schema::hasColumns('external_backup_check_runs', ['initial_dispatch_not_before_utc', 'stability_baseline']), 'additive schema columns');
+        && Schema::hasColumns('external_backup_check_runs', ['initial_dispatch_not_before_utc', 'stability_baseline', 'followup_dispatch_not_before_utc']), 'additive schema columns');
     $assertPreserved();
 };
 $assertPreserved();

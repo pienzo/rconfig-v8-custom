@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\ExternalBackupRule;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
+use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
 use App\Services\ExternalBackups\ExternalBackupOccurrenceClaimService;
 use App\Services\ExternalBackups\ExternalBackupRunStateService;
 use Carbon\CarbonImmutable;
@@ -101,8 +102,7 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
             return;
         }
 
-        ExternalBackupFollowUpObservationJob::dispatch($run->id, [], $now->format('Y-m-d H:i:s'))
-            ->delay(now()->addSeconds((int) $rule->quiet_seconds));
+        app(ExternalBackupFollowUpDispatch::class)->publish($run->id, $now->format('Y-m-d H:i:s'));
     }
 
     /**
