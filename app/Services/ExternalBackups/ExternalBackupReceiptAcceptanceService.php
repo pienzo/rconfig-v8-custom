@@ -22,7 +22,7 @@ final class ExternalBackupReceiptAcceptanceService
     /**
      * @param  array<string, mixed>  $descriptorEvidence  Private native-helper output, never HTTP data
      */
-    public function accept(int $runId, CarbonImmutable $acceptedAt, string $filename, array $descriptorEvidence): ExternalBackupCheckRun
+    public function accept(int $runId, CarbonImmutable $acceptedAt, string $filename, array $descriptorEvidence, ?int $expectedObservationGeneration = null): ExternalBackupCheckRun
     {
         if (config('external-backups.receipt_acceptance_enabled', false) !== true) {
             throw new DomainException('F02 verified receipt acceptance is disabled.');
@@ -39,7 +39,7 @@ final class ExternalBackupReceiptAcceptanceService
             throw new InvalidArgumentException('Invalid F02 receipt time or run ID.');
         }
 
-        return DB::transaction(function () use ($runId, $instant, $filename, $descriptorEvidence): ExternalBackupCheckRun {
+        return DB::transaction(function () use ($runId, $instant, $filename, $descriptorEvidence, $expectedObservationGeneration): ExternalBackupCheckRun {
             $run = ExternalBackupCheckRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
             $token = $this->tokens->fromDescriptorEvidence((int) $run->device_id, $filename, $descriptorEvidence);
             $receipt = $run->receipt()->first();
@@ -71,6 +71,10 @@ final class ExternalBackupReceiptAcceptanceService
             $deadline = $this->storedUtc($run->getRawOriginal('deadline_at_utc'));
             $first = $this->storedUtc($run->getRawOriginal('first_observed_at_utc'));
             $last = $this->storedUtc($run->getRawOriginal('last_observed_at_utc'));
+
+            if ($expectedObservationGeneration !== null && ($last->getTimestamp() !== $expectedObservationGeneration || $run->stability_baseline !== null)) {
+                throw new DomainException('F02 receipt candidate generation is no longer current.');
+            }
 
             if ($instant->lessThan($scheduled) || $instant->greaterThanOrEqualTo($deadline)
                 || $instant->lessThan($last) || $last->lessThanOrEqualTo($first)

@@ -101,7 +101,7 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
             return;
         }
 
-        ExternalBackupFollowUpObservationJob::dispatch($run->id, $current, $now->format('Y-m-d H:i:s'))
+        ExternalBackupFollowUpObservationJob::dispatch($run->id, [], $now->format('Y-m-d H:i:s'))
             ->delay(now()->addSeconds((int) $rule->quiet_seconds));
     }
 

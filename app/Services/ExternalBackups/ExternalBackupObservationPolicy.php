@@ -129,6 +129,29 @@ final class ExternalBackupObservationPolicy
     }
 
     /**
+     * Validate the persisted generation before using its metadata. JSON object
+     * key order is not significant (MySQL may reorder keys).
+     *
+     * @return array{version: int, generation: int, observed_at: int, scan: array{directory_present: bool, scanned_entries: int, files: list<array{filename: string, size: int, mtime: int, ctime: int, device: int, inode: int}>}}|null
+     */
+    public function readBaseline(mixed $stored, int $generation): ?array
+    {
+        if (! is_array($stored) || ($stored['version'] ?? null) !== 1
+            || ($stored['generation'] ?? null) !== $generation || ($stored['observed_at'] ?? null) !== $generation
+            || ! is_array($stored['scan'] ?? null)) {
+            return null;
+        }
+
+        try {
+            $canonical = $this->baseline($stored['scan'], $generation);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+
+        return $canonical == $stored ? $canonical : null;
+    }
+
+    /**
      * @param  array<string, mixed>  $scan
      * @return array<string, array{filename: string, size: int, mtime: int, ctime: int, device: int, inode: int}>
      */

@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\ExternalBackupCheckRun;
+use App\Models\ExternalBackupRule;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
@@ -27,7 +28,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    /** @param array<string, mixed> $previousScan */
+    /** @param  array<string, mixed>  $previousScan  Legacy wire field; never trusted as evidence. */
     public function __construct(
         public readonly int $runId,
         public readonly array $previousScan,
@@ -50,7 +51,8 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
 
         $run = ExternalBackupCheckRun::with('rule.task')->find($this->runId);
         if ($run === null || $run->status !== 'pending' || ! $run->rule?->enabled
-            || $run->rule->task === null || $run->rule->task->is_paused) {
+            || $run->rule->task === null || $run->rule->task->is_paused
+            || $run->rule->task->task_command !== 'rconfig:check-external-backup') {
             return;
         }
 
@@ -63,11 +65,54 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
         }
 
         if ($now->greaterThanOrEqualTo($deadline)) {
-            $runStates->expire($run->id, $now, $run->reason ?? 'deadline_elapsed', $run->matched_filename);
+            try {
+                $runStates->expire($run->id, $now, $run->reason ?? 'deadline_elapsed', $run->matched_filename);
+            } catch (DomainException) {
+                // A concurrent receipt or terminal transition won.
+            }
 
             return;
         }
 
+        // The serialized timestamp is only a generation selector. Never
+        // reconstruct a missing baseline from a queued payload.
+        $last = $run->getRawOriginal('last_observed_at_utc');
+        if (! is_string($last) || $last !== $this->previousObservedAtUtc) {
+            return;
+        }
+        $prior = CarbonImmutable::createFromFormat('!Y-m-d H:i:s', $last, 'UTC');
+        if ($prior === false || $prior->format('Y-m-d H:i:s') !== $last || $prior->lessThan($scheduled)
+            || $now->lessThan($prior->addSeconds(max(1, (int) $rule->quiet_seconds)))) {
+            return;
+        }
+        $generation = $prior->getTimestamp();
+        $baseline = $policy->readBaseline($run->stability_baseline, $generation);
+        if ($baseline === null) {
+            return;
+        }
+
+        try {
+            $this->observe($run, $rule, $now, $scheduled, $deadline, $baseline['scan'], $generation, $scanner, $policy, $runStates, $digest, $receipts);
+        } catch (DomainException) {
+            // A stale delivery may scan, but cannot mutate the newer generation.
+        }
+    }
+
+    /** @param  array<string, mixed>  $previousScan */
+    private function observe(
+        ExternalBackupCheckRun $run,
+        ExternalBackupRule $rule,
+        CarbonImmutable $now,
+        CarbonImmutable $scheduled,
+        CarbonImmutable $deadline,
+        array $previousScan,
+        int $generation,
+        ExternalBackupDirectoryScanner $scanner,
+        ExternalBackupObservationPolicy $policy,
+        ExternalBackupRunStateService $runStates,
+        ExternalBackupSafeDigestAdapter $digest,
+        ExternalBackupReceiptAcceptanceService $receipts
+    ): void {
         $scan = ['directory_present' => false, 'scanned_entries' => 0, 'files' => []];
         $reason = 'access';
         $filename = null;
@@ -84,11 +129,11 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
             );
 
             $decision = $policy->evaluate(
-                $this->previousScan,
+                $previousScan,
                 $scan,
                 $scheduled->getTimestamp(),
                 $deadline->getTimestamp(),
-                CarbonImmutable::parse($this->previousObservedAtUtc, 'UTC')->getTimestamp(),
+                $generation,
                 $now->getTimestamp(),
                 (int) $rule->quiet_seconds,
                 (int) $rule->minimum_bytes,
@@ -106,7 +151,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                 $evidence = $digest->inspect($rule, $candidate);
                 $verifiedAt = CarbonImmutable::now('UTC')->startOfSecond();
                 if ($verifiedAt->greaterThanOrEqualTo($deadline)) {
-                    $runStates->expire($run->id, $verifiedAt, 'deadline_elapsed', $filename);
+                    $runStates->advanceFollowUp($run->id, $generation, $verifiedAt, 'deadline_elapsed', $filename, terminal: true);
 
                     return;
                 }
@@ -122,7 +167,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                 // Record the validated two-pass candidate before attempting
                 // the atomic receipt+SUCCESS transaction.
                 if (config('external-backups.receipt_acceptance_enabled', false) === true) {
-                    $runStates->recordPending($run->id, $now, $reason, $filename);
+                    $runStates->advanceFollowUp($run->id, $generation, $now, $reason, $filename);
 
                     try {
                         $acceptedAt = CarbonImmutable::now('UTC')->startOfSecond();
@@ -135,7 +180,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                             throw new DomainException('F02 clock moved backwards before receipt acceptance.');
                         }
 
-                        $receipts->accept($run->id, $acceptedAt, $filename, $evidence);
+                        $receipts->accept($run->id, $acceptedAt, $filename, $evidence, $now->getTimestamp());
                     } catch (DomainException|InvalidArgumentException|RuntimeException) {
                         // Refusal must never be converted into SUCCESS.
                         // Leave pending for the deadline sweeper to fail.
@@ -150,7 +195,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
 
         $finishedAt = CarbonImmutable::now('UTC')->startOfSecond();
         if ($finishedAt->greaterThanOrEqualTo($deadline)) {
-            $runStates->expire($run->id, $finishedAt, $reason, $filename);
+            $runStates->advanceFollowUp($run->id, $generation, $finishedAt, $reason, $filename, terminal: true);
 
             return;
         }
@@ -164,11 +209,11 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
                 'files' => array_slice($files, 0, 1),
             ];
 
-            $runStates->recordContinuingPending($run->id, $now, $reason, $filename, $snapshot);
-            self::dispatch($run->id, $snapshot, $now->format('Y-m-d H:i:s'))
+            $runStates->advanceFollowUp($run->id, $generation, $now, $reason, $filename, $snapshot);
+            self::dispatch($run->id, [], $now->format('Y-m-d H:i:s'))
                 ->delay(now()->addSeconds((int) $rule->quiet_seconds));
         } else {
-            $runStates->recordPending($run->id, $now, $reason, $filename);
+            $runStates->advanceFollowUp($run->id, $generation, $now, $reason, $filename);
         }
     }
 }

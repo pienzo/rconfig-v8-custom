@@ -7,6 +7,7 @@ use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
+use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Queue;
 
@@ -63,6 +64,8 @@ beforeEach(function () {
     $this->prior = app(ExternalBackupDirectoryScanner::class)->scan(
         $this->root, $this->device->id, $this->rule->filename_pattern, $this->rule->pattern_mode
     );
+    $this->run->stability_baseline = app(ExternalBackupObservationPolicy::class)->baseline($this->prior, $this->instant->getTimestamp());
+    $this->run->save();
     $stat = lstat($this->file);
     $evidence = [
         'version' => 1,

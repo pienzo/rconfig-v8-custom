@@ -78,3 +78,7 @@ Pinned source reviewed: `e12c927b20897b27578afda62359ba6dcedf40e7`. #334 accepte
 ### Strict durable baseline R03 (candidate #351)
 
 #350 accepted 21/21 and merged `7040769e2b1acb36827213921a8e2a01aae0f53a`. R03 adds nullable private JSON `stability_baseline`, version 1, UTC epoch generation, newest allowlisted scanner metadata only. Atomically stored with initial/continuing observations, cleared on non-continuing or terminal transitions; no legacy reconstruction. Existing delayed payload remains in use; no SQL-based recovery or generation-bound receipt decision yet. SQL tests, mocked publication failure and real mixed Horizon baseline marker; upgrade allowlist 82→92. Exact-head CI required. No runtime flags or deployment.
+
+### Strict SQL-authoritative follow-up R04.A (candidate #353)
+
+#352 accepted 21/21, merged `54bf3bce0b30f343922eb84a8b11658f6be10d7b`. R04.A uses matching validated SQL baseline, not legacy queued scan; new payloads retain empty compatibility field and exact UTC generation timestamp. Quiet window and generation checked before scan and at locked transition, worker receipt bound to exact candidate observation epoch. Legacy null/corrupt evidence not reconstructed. Direct trusted internal receipt regression path retained; generic expiry retained. Recovery of lost follow-up publications and interrupted candidate finalization not implemented here. No schema or flag change. Exact-head CI required.
