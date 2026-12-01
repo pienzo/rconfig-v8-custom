@@ -8,7 +8,9 @@ use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Queue;
 
 beforeEach(function () {
@@ -167,4 +169,59 @@ test('F02 follow-up expiry preserves the last validated failure reason', functio
     expect($run->fresh()->status)->toBe('failed');
     expect($run->fresh()->reason)->toBe('stale');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('strict initial publication failure retains the original unobserved SQL occurrence', function () {
+    $minute = $this->instant->startOfMinute();
+    Bus::shouldReceive('dispatch')->once()->with(Mockery::on(
+        fn ($job) => $job instanceof ExternalBackupStartObservationJob
+            && $job->ruleId === $this->rule->id
+            && $job->scheduledAtUtc === $minute->format('Y-m-d H:i:s')
+    ))->andThrow(new RuntimeException('synthetic unavailable transport'));
+
+    expect(fn () => app(ExternalBackupScheduledDispatch::class)->reserveAndDispatch($this->rule->id, $minute))
+        ->toThrow(RuntimeException::class, 'F02 initial queue dispatch failed after occurrence reservation.');
+
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    expect($run->status)->toBe('pending');
+    expect($run->getRawOriginal('scheduled_at_utc'))->toBe($minute->format('Y-m-d H:i:s'));
+    expect($run->getRawOriginal('deadline_at_utc'))->toBe($minute->addSeconds(120)->format('Y-m-d H:i:s'));
+    expect($run->last_observed_at_utc)->toBeNull();
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
+test('strict initial reservation rechecks gates and activation before dispatch', function () {
+    $service = app(ExternalBackupScheduledDispatch::class);
+    $minute = $this->instant->startOfMinute();
+    config(['external-backups.queue_enabled' => false]);
+    $service->reserveAndDispatch($this->rule->id, $minute);
+    config(['external-backups.queue_enabled' => true]);
+    $this->task->update(['is_paused' => 1]);
+    $service->reserveAndDispatch($this->rule->id, $minute);
+    $this->task->update(['is_paused' => 0]);
+    $this->rule->activated_at_utc = $minute->addMinute()->format('Y-m-d H:i:s');
+    $this->rule->save();
+    $service->reserveAndDispatch($this->rule->id, $minute);
+
+    expect(ExternalBackupCheckRun::where('rule_id', $this->rule->id)->count())->toBe(0);
+    Queue::assertNothingPushed();
+});
+
+test('strict initial reservation never restarts observed or terminal occurrences', function () {
+    $service = app(ExternalBackupScheduledDispatch::class);
+    $minute = $this->instant->startOfMinute();
+    $service->reserveAndDispatch($this->rule->id, $minute);
+    Queue::assertPushed(ExternalBackupStartObservationJob::class, 1);
+    $run = ExternalBackupCheckRun::where('rule_id', $this->rule->id)->sole();
+    app()->call([new ExternalBackupStartObservationJob($this->rule->id, $minute->format('Y-m-d H:i:s')), 'handle']);
+    $observed = $run->fresh()->getRawOriginal();
+    $service->reserveAndDispatch($this->rule->id, $minute);
+    expect($run->fresh()->getRawOriginal())->toBe($observed);
+    CarbonImmutable::setTestNow($minute->addSeconds(120));
+    app()->call([new ExternalBackupExpirePendingJob, 'handle']);
+    $terminal = $run->fresh()->getRawOriginal();
+    expect($terminal['status'])->toBe('failed');
+    $service->reserveAndDispatch($this->rule->id, $minute);
+    expect($run->fresh()->getRawOriginal())->toBe($terminal);
+    Queue::assertPushed(ExternalBackupStartObservationJob::class, 1);
 });
