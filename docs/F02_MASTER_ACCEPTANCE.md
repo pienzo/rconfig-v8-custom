@@ -90,3 +90,7 @@ Pinned source reviewed: `e12c927b20897b27578afda62359ba6dcedf40e7`. #334 accepte
 ### Strict atomic finalization R04.C (candidate #357)
 
 #356 corrected head accepted 21/21, merged `4ba3808509a0a3cca2a4bbae4b22b52812b1ed93`. R04.C eliminates committed intermediate candidate from the strict worker success path. SQL-locked baseline generation, current rule and two-observation policy and descriptor identity are revalidated before the existing atomic receipt/SUCCESS transaction; failed attempts preserve recoverable baseline and cooldown. No raw digest persisted; explicit gate-off diagnostic path and trusted internal regression path retained. SQL fault injection and generation/identity tests; actual SIGKILL of production finalization remains a separate gate. No schema change or deployment; exact-head CI required.
+
+### Strict atomic finalization SIGKILL R04.D (candidate #359)
+
+#358 accepted 14/14, merged `8a887d94cf08f00e30367f75fe77d6a503b40f9e`. Hosted-only probe runs the actual follow-up handler with real compiled verifier and MySQL. Test-only SQL barriers after INSERT and UPDATE before COMMIT, then postcommit; SIGKILL child only. Check baseline/cooldown rollback, fresh verification and immutable single receipt, fixture cleanup. Queue transport faked in this probe; existing real Redis/Horizon test remains required. Four mandatory markers. No production hook, schema change or deployment; exact-head CI required.
