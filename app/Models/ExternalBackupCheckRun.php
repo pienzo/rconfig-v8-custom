@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\LocalBackupPresenceUtcDateTime;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -26,10 +27,10 @@ class ExternalBackupCheckRun extends BaseModel
     protected function casts(): array
     {
         return [
-            'scheduled_at_utc' => 'datetime',
-            'deadline_at_utc' => 'datetime',
-            'first_observed_at_utc' => 'datetime',
-            'last_observed_at_utc' => 'datetime',
+            'scheduled_at_utc' => LocalBackupPresenceUtcDateTime::class,
+            'deadline_at_utc' => LocalBackupPresenceUtcDateTime::class,
+            'first_observed_at_utc' => LocalBackupPresenceUtcDateTime::class,
+            'last_observed_at_utc' => LocalBackupPresenceUtcDateTime::class,
         ];
     }
 

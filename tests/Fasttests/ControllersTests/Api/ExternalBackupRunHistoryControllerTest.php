@@ -91,3 +91,31 @@ test('F02 run history caps page size and rejects unknown rules', function () {
 
     $this->getJson(f02RunHistoryUrl(99999999))->assertNotFound();
 });
+
+test('F02 run history exposes persisted UTC during a non-UTC spring transition', function () {
+    $previousTimezone = date_default_timezone_get();
+    $previousAppTimezone = config('app.timezone');
+    date_default_timezone_set('Europe/Dublin');
+    config(['app.timezone' => 'Europe/Dublin']);
+    try {
+        ExternalBackupCheckRun::create([
+            'rule_id' => $this->rule->id,
+            'device_id' => $this->device->id,
+            'scheduled_at_utc' => '2026-03-29 01:30:00',
+            'deadline_at_utc' => '2026-03-29 01:32:00',
+            'first_observed_at_utc' => '2026-03-29 01:30:10',
+            'last_observed_at_utc' => null,
+            'status' => 'pending',
+            'reason' => 'unstable',
+        ]);
+        $this->getJson(f02RunHistoryUrl($this->rule->id))->assertOk()
+            ->assertJsonPath('data.0.scheduled_at_utc', '2026-03-29T01:30:00.000000Z')
+            ->assertJsonPath('data.0.deadline_at_utc', '2026-03-29T01:32:00.000000Z')
+            ->assertJsonPath('data.0.first_observed_at_utc', '2026-03-29T01:30:10.000000Z')
+            ->assertJsonPath('data.0.last_observed_at_utc', null)
+            ->assertJsonPath('data.0.receipt_exists', false);
+    } finally {
+        date_default_timezone_set($previousTimezone);
+        config(['app.timezone' => $previousAppTimezone]);
+    }
+});
