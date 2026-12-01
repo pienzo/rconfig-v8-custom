@@ -4,6 +4,11 @@
 **Purpose:** durable handoff between ChatGPT conversations. **Operational checkpoint:** [PROGRESS.md](PROGRESS.md). **Source audit:** [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md). **Original requirements:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 in the ChatGPT project (not committed).
 **Evidence rule:** GitHub commits, PRs, issue records, and CI are authoritative for repository changes; only approved staging results can establish deployment or end-to-end behavior. Never infer completed work merely from a plan.
 
+## 2026-12-01 — Strict scheduler DST accepted; durable initial dispatch candidate (STEPS 343.D–344)
+
+- #346 exact head `73b7014d5295073f6e04bad4fa8be6ad6f2faf65` accepted 14/14 jobs across six workflows; merged `1e781d51d4d87fef59824f04b4c5c9a7fc8747d4`, identical tree `fbb2ed02e75e15bf6ae2d57c06c50b0f8271d2ce`; #345 closed. PHP job 142294420615: 2160 passed/10552 assertions/10 skipped; separate helper 5/19; real SFTP scheduler/Horizon retained; Vitest 452/452. No independent review or VM changes.
+- #347 candidate: strict due event previously queued before SQL claim; now reserve the UTC occurrence using existing locked claim before dispatch, recheck current gates and strict task linkage command/pause, skip observed/terminal replay. Redis exception leaves unobserved SQL row and reports sanitized error. No inline scan or receipt, schema/default/Local Presence/native change. Tests cover queue failure via mock, DST SQL reservation, activation and replay; existing hosted probe checks pending rows before Horizon. No automatic redispatch or missed-tick catch-up yet. Follow-up baseline exists only in Redis payload; durable baseline/generation and bounded reconciliation need separate work. Exact-head CI required; no main/VM/release changes. #105/#196/#272 remain open.
+
 ## 2026-12-01 — Strict UTC persistence accepted; strict scheduler DST candidate (STEPS 342.D–343)
 
 - #344 exact head `3bba9725b8c8d6e61cdffff7b0ea1543d86335d1` accepted 11/11 across four workflows; merged `e7ecc07eb84a221d6e04f34709086856cda7f30a`, identical tree `3314b047b877d5c1e192cc61e8f3d578c6fc4e06`; #343 closed. PHP job 142250040680: 2157 passed/10488 assertions/10 skipped; separate compiled helper 5/19; real MySQL lock and SFTP scheduled receipt markers retained; Vitest 452/452. No historical timestamp repair, independent review or VM changes.

@@ -2,6 +2,7 @@
 
 use App\Jobs\ExternalBackupStartObservationJob;
 use App\Models\Device;
+use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\LocalBackupPresenceOccurrenceClaim;
@@ -240,6 +241,12 @@ test('strict scheduler matches actual local wall minutes and preserves UTC job i
             ->map(static fn (ExternalBackupStartObservationJob $job): array => [$job->ruleId, $job->scheduledAtUtc, $job->queue, $job->connection])
             ->all();
         expect($actual)->toBe(array_map(static fn (string $tick): array => [$rule->id, $tick, 'ExternalBackupChecks', 'redis_external_backups'], $expected));
+        $runs = ExternalBackupCheckRun::where('rule_id', $rule->id)->orderBy('scheduled_at_utc')->get();
+        expect($runs->map(static fn (ExternalBackupCheckRun $run) => $run->getRawOriginal('scheduled_at_utc'))->all())->toBe($expected);
+        foreach ($runs as $run) {
+            expect($run->status)->toBe('pending');
+            expect($run->last_observed_at_utc)->toBeNull();
+        }
 
         $task->update(['is_paused' => 1]);
         expect(scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id))->toBeEmpty();

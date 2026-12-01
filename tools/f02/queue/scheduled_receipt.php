@@ -239,7 +239,9 @@ try {
         $event->run($app);
     }
     scheduledReceiptCheck($queue->size('ExternalBackupChecks') === count($rules)
-        && ExternalBackupCheckRun::whereIn('rule_id', $ruleIds)->count() === 0, 'events queued, not executed inline');
+        && ExternalBackupCheckRun::whereIn('rule_id', $ruleIds)->count() === count($rules)
+        && ExternalBackupCheckRun::whereIn('rule_id', $ruleIds)->where('status', 'pending')->whereNull('last_observed_at_utc')->count() === count($rules)
+        && ExternalBackupFileReceipt::whereIn('device_id', array_map(static fn ($device): int => (int) $device->id, $devices))->count() === 0, 'occurrences reserved and events queued, no inline observation');
     if ($multi) {
         echo "F02_MULTI_DEVICE_EVENTS_QUEUED_OK (SYNTHETIC_ONLY)\n";
     }

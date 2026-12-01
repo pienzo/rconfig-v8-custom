@@ -4,12 +4,12 @@ namespace App\Console;
 
 use App\Jobs\CheckForUpdateJob;
 use App\Jobs\ExternalBackupExpirePendingJob;
-use App\Jobs\ExternalBackupStartObservationJob;
 use App\Jobs\RunSecurityChecksJob;
 use App\Jobs\TaskDownloadRun;
 use App\Models\ExternalBackupRule;
 use App\Models\MonitoredScheduledTaskLogItems;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use App\Services\ExternalBackups\LocalBackupPresenceCronMinute;
 use App\Services\ExternalBackups\LocalBackupPresenceManualReconciler;
 use App\Services\ExternalBackups\LocalBackupPresenceOccurrenceClaim;
@@ -107,7 +107,9 @@ class Kernel extends ConsoleKernel
                             // Match real local wall minutes, including both autumn
                             // offsets, without fabricating a spring-gap occurrence.
                             $due = LocalBackupPresenceCronMinute::matches(new CronExpression($cron), $strictMinute, $timezone);
-                            $schedule->job(new ExternalBackupStartObservationJob($rule->id, $strictMinute->format('Y-m-d H:i:s')), 'ExternalBackupChecks', 'redis_external_backups')
+                            $schedule->call(static function () use ($rule, $strictMinute): void {
+                                app(ExternalBackupScheduledDispatch::class)->reserveAndDispatch((int) $rule->id, $strictMinute);
+                            })
                                 ->name('f02-external-backup-' . $rule->id)
                                 ->everyMinute()
                                 ->timezone('UTC')
