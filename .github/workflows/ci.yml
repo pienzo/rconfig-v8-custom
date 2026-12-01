@@ -324,6 +324,20 @@ jobs:
           F02_NATIVE_E2E_BINARY="$RUNNER_TEMP/rconfig-f02-safe-digest" \
             php artisan test --compact tests/Fasttests/ExternalBackups/ExternalBackupRealNativeWorkerIntegrationTest.php
 
+      - name: Test F02 strict atomic finalization SIGKILL (hosted only)
+        # Actual handler and compiled native verifier; independent SQL process.
+        # The test alone installs SQL barriers and terminates its own child.
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l tools/f02/concurrency/atomic_finalization_crash.php
+          F02_SYNTHETIC_ATOMIC_CRASH=1 MAIL_MAILER=log F02_NATIVE_E2E_BINARY="$RUNNER_TEMP/rconfig-f02-safe-digest" \
+            timeout 90 php tools/f02/concurrency/atomic_finalization_crash.php | tee "$RUNNER_TEMP/f02-atomic-crash.log"
+          grep -Fxq 'F02_STRICT_ATOMIC_INSERT_SIGKILL_ROLLBACK_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-atomic-crash.log"
+          grep -Fxq 'F02_STRICT_ATOMIC_UPDATE_SIGKILL_ROLLBACK_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-atomic-crash.log"
+          grep -Fxq 'F02_STRICT_ATOMIC_POSTCOMMIT_SIGKILL_REPLAY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-atomic-crash.log"
+          grep -Fxq 'F02_STRICT_ATOMIC_SIGKILL_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-atomic-crash.log"
+
       - name: Test F03 real MySQL concurrent delivery claims and crash (hosted only)
         # Independent processes; local synthetic effect, no provider calls.
         run: F03_SYNTHETIC_DELIVERY_CLAIM=1 php tools/f03/delivery_claim.php
