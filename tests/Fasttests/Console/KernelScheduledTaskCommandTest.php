@@ -307,3 +307,53 @@ test('strict follow-up recovery is gated and uses the UTC minute', function () {
     expect($event->timezone)->toBe('UTC');
     config(['external-backups.runtime_enabled' => false, 'external-backups.queue_enabled' => false]);
 });
+
+test('strict catch-up scheduler uses every minute only with opt-in epoch and genuine activation', function () {
+    $old = config('external-backups');
+    $oldDemo = config('rConfig.is_demo');
+    $oldTimezone = config('app.timezone');
+    Queue::fake();
+    $minute = CarbonImmutable::parse('2026-12-01 10:01:00', 'UTC');
+    CarbonImmutable::setTestNow($minute);
+    try {
+        config([
+            'app.timezone' => 'UTC',
+            'rConfig.is_demo' => false,
+            'external-backups.runtime_enabled' => true,
+            'external-backups.queue_enabled' => true,
+            'external-backups.catchup_enabled' => true,
+            'external-backups.catchup_epoch' => '',
+        ]);
+        $device = Device::factory()->create();
+        $task = Task::factory()->create([
+            'task_command' => 'rconfig:check-external-backup', 'task_cron' => '*/2 * * * *',
+            'is_paused' => 0, 'is_system' => 0,
+        ]);
+        $task->device()->attach($device->id);
+        $rule = ExternalBackupRule::create([
+            'task_id' => $task->id, 'device_id' => $device->id,
+            'pattern_mode' => 'glob', 'filename_pattern' => 'synthetic.cfg', 'enabled' => true,
+        ]);
+        $event = fn () => scheduledTaskCommandEvents()->where('description', 'f02-external-backup-' . $rule->id)->sole();
+        expect($event()->filtersPass(app()))->toBeFalse();
+        config(['external-backups.catchup_epoch' => 'ci-epoch-1']);
+        expect($event()->filtersPass(app()))->toBeFalse(); // Legacy activation unknown.
+        $rule->activated_at_utc = $minute->subHour()->format('Y-m-d H:i:s');
+        $rule->save();
+        $first = $event();
+        expect($first->filtersPass(app()))->toBeTrue();
+        $first->run(app());
+        expect($rule->fresh()->getRawOriginal('scheduler_checked_minute_utc'))->toBe('2026-12-01 10:01:00');
+        expect($rule->runs()->count())->toBe(0);
+        CarbonImmutable::setTestNow($minute->addMinutes(2)); // 10:03, not due itself.
+        $event()->run(app());
+        expect($rule->runs()->sole()->getRawOriginal('scheduled_at_utc'))->toBe('2026-12-01 10:02:00');
+        Queue::assertNothingPushed();
+        config(['external-backups.catchup_enabled' => false]);
+        expect($event()->filtersPass(app()))->toBeFalse();
+    } finally {
+        CarbonImmutable::setTestNow();
+        config(['external-backups' => $old, 'rConfig.is_demo' => $oldDemo, 'app.timezone' => $oldTimezone]);
+        app()->forgetInstance(Schedule::class);
+    }
+});

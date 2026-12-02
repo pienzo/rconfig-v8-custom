@@ -63,6 +63,12 @@ final class ExternalBackupRuleActivation
                 throw new DomainException('Rule minimum size exceeds the configured verification limit.');
             }
 
+            // Reset the recovery checkpoint on every supported activation change,
+            // including off/on within the same minute. Older schemas stay usable.
+            if (array_key_exists('scheduler_checked_minute_utc', $rule->getRawOriginal())) {
+                $rule->scheduler_checked_minute_utc = null;
+                $rule->scheduler_revision = null;
+            }
             $rule->enabled = $enabled;
             if ($enabled) {
                 // The first eligible scheduler tick is strictly in the future.
