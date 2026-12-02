@@ -96,6 +96,7 @@ for key in \
     RCONFIG_F02_QUEUE_ENABLED \
     RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED \
     RCONFIG_F02_FINALIZATION_APPROVED \
+    RCONFIG_F02_TRUSTED_DELIVERY_REQUIRED \
     RCONFIG_CUSTOM_BACKUP_NOTIFICATIONS_ENABLED \
     RCONFIG_NATIVE_BACKUP_NOTIFICATIONS_ENABLED \
     RCONFIG_TELEGRAM_ENABLED \
@@ -110,6 +111,11 @@ do
         [ "$value" = false ] || fail "feature environment override forbidden: $key"
     fi
 done
+
+if grep -q '^RCONFIG_F02_PUBLISHER_PUBLIC_KEY=' "$env_file"; then
+    require_exact_line 'RCONFIG_F02_PUBLISHER_PUBLIC_KEY='
+fi
+[ -z "${RCONFIG_F02_PUBLISHER_PUBLIC_KEY:-}" ] || fail 'publisher key override forbidden'
 
 # Even with the runtime disabled, on-demand preview must not read an
 # external intake directory in this synthetic-only role.

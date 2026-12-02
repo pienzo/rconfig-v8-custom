@@ -9,6 +9,7 @@ use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupDeliveryAdmission;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
+use App\Services\ExternalBackups\ExternalBackupPublicationAdmission;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Events\QueryExecuted;
@@ -111,6 +112,7 @@ afterEach(function () {
         'finalization_approved' => false,
         'receipt_hmac_key' => '',
         'trusted_delivery_required' => false,
+        'publisher_public_key' => '',
         'safe_digest_binary' => '',
     ] as $key => $value) {
         config()->set('external-backups.' . $key, $value);
@@ -167,6 +169,62 @@ test('F02 strict worker requires trusted delivery and retries the same generatio
     expect(ExternalBackupFileReceipt::count())->toBe(1);
     f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
     expect($this->run->fresh()->getRawOriginal())->toBe($saved->getRawOriginal());
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+});
+
+test('F02 authenticated publication bridge binds the signed final descriptor before worker acceptance', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $keys = sodium_crypto_sign_keypair();
+    $secret = sodium_crypto_sign_secretkey($keys);
+    config()->set('external-backups.publisher_public_key', 'base64:' . base64_encode(sodium_crypto_sign_publickey($keys)));
+    $evidence = $this->descriptorEvidence;
+    $claim = [
+        1, $this->run->id, $this->rule->id, $this->device->id,
+        $this->instant->subMinute()->getTimestamp(), $this->instant->addMinute()->getTimestamp(),
+        str_repeat('f', 32), basename($this->file), $evidence['sha256'],
+        $evidence['size'], $evidence['device'], $evidence['inode'], $evidence['mtime'],
+        $evidence['ctime'], $evidence['mtime_ns'], $evidence['ctime_ns'],
+    ];
+    $sign = static function (array $fields) use ($secret): string {
+        $payload = json_encode($fields, JSON_THROW_ON_ERROR);
+
+        return base64_encode($payload) . '.' . base64_encode(sodium_crypto_sign_detached("rconfig-f02-publication-v1\0" . $payload, $secret));
+    };
+    $bridge = app(ExternalBackupPublicationAdmission::class);
+    $valid = $sign($claim);
+    $before = $this->run->fresh()->getRawOriginal();
+
+    $wrongSignature = explode('.', $valid)[0] . '.' . base64_encode(str_repeat('x', 64));
+    expect(fn () => $bridge->admit($wrongSignature))->toThrow(DomainException::class, 'signature');
+    foreach ([3 => $this->device->id + 1, 5 => $claim[5] + 1, 7 => '../bad.cfg', 8 => str_repeat('0', 64), 11 => $claim[11] + 1, 15 => 1] as $index => $value) {
+        $changed = $claim;
+        $changed[$index] = $value;
+        expect(fn () => $bridge->admit($sign($changed)))->toThrow(DomainException::class);
+    }
+    expect(fn () => $bridge->admit(str_repeat('x', 4097)))->toThrow(DomainException::class);
+    config()->set('external-backups.publisher_public_key', '');
+    expect(fn () => $bridge->admit($valid))->toThrow(DomainException::class, 'key');
+    config()->set('external-backups.publisher_public_key', 'base64:' . base64_encode(sodium_crypto_sign_publickey($keys)));
+    config()->set('external-backups.finalization_approved', false);
+    expect(fn () => $bridge->admit($valid))->toThrow(DomainException::class, 'not approved');
+    config()->set('external-backups.finalization_approved', true);
+    CarbonImmutable::setTestNow($this->instant->addMinute());
+    expect(fn () => $bridge->admit($valid))->toThrow(DomainException::class, 'outside');
+    CarbonImmutable::setTestNow($this->instant);
+
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(0);
+    expect($this->run->fresh()->getRawOriginal())->toBe($before);
+    f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+    $bridge->admit($valid);
+    $bridge->admit($valid);
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+    f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+    expect($this->run->fresh()->status)->toBe('success');
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+    $bridge->admit($valid);
     expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
     expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
