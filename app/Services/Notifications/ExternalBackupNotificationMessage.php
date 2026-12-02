@@ -32,13 +32,21 @@ final class ExternalBackupNotificationMessage
     public function metadata(ExternalBackupCheckRun $run): array
     {
         $outcome = ExternalBackupTerminalOutcome::query()->where('runs.id', $run->id)
-            ->first(['runs.status', 'runs.last_observed_at_utc']);
+            ->first(['runs.status', 'runs.reason', 'runs.last_observed_at_utc', 'runs.deadline_at_utc']);
         if ($outcome === null) {
             throw new DomainException('No consistent terminal F02 outcome to render.');
         }
 
         $event = $outcome->status === 'success' ? 'backup.success' : 'backup.failed';
-        $instant = $outcome->last_observed_at_utc;
+        $unobserved = in_array($outcome->reason, ExternalBackupTerminalOutcome::UNOBSERVED_REASONS, true);
+        // The original deadline is the logical event time for a missed check.
+        // It is not a filesystem observation or worker execution timestamp.
+        $instant = $unobserved ? $outcome->deadline_at_utc : $outcome->last_observed_at_utc;
+        $error = match ($outcome->reason) {
+            'scheduler_missed_deadline' => 'Scheduled backup check missed its deadline without an observation',
+            'observation_missed_deadline' => 'Backup check deadline elapsed without an observation',
+            default => $event === 'backup.failed' ? 'External backup check failed' : null,
+        };
 
         if (! is_string($instant) || preg_match('/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\z/', $instant) !== 1) {
             throw new DomainException('Missing terminal F02 timestamp.');
@@ -53,9 +61,9 @@ final class ExternalBackupNotificationMessage
             'device.name' => $this->safeText($device?->device_name),
             'backup.status' => strtoupper((string) $outcome->status),
             'backup.source' => 'external-file',
-            'backup.filename' => $this->safeFilename($run->matched_filename),
+            'backup.filename' => $unobserved ? null : $this->safeFilename($run->matched_filename),
             'backup.timestamp' => $instant . ' UTC',
-            'backup.error' => $event === 'backup.failed' ? 'External backup check failed' : null,
+            'backup.error' => $error,
             'task.name' => $this->safeText($taskName),
             'task.id' => is_numeric($taskId) ? (string) $taskId : null,
             'event.id' => 'external-file:' . $run->id,

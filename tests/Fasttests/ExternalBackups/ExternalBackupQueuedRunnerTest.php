@@ -10,6 +10,7 @@ use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
 use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
+use App\Services\ExternalBackups\ExternalBackupOccurrenceClaimService;
 use App\Services\ExternalBackups\ExternalBackupScheduledDispatch;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Bus;
@@ -144,7 +145,7 @@ test('F02 runtime flag and per-rule pause disable all automatic observations', f
     expect(ExternalBackupCheckRun::count())->toBe(0);
 });
 
-test('F02 expiry without an observation retains the generic deadline_elapsed reason', function () {
+test('F02 sweeper expiry without observation preserves null evidence', function () {
     $run = ExternalBackupCheckRun::create([
         'rule_id' => $this->rule->id,
         'device_id' => $this->device->id,
@@ -156,7 +157,10 @@ test('F02 expiry without an observation retains the generic deadline_elapsed rea
     app()->call([new ExternalBackupExpirePendingJob, 'handle']);
 
     expect($run->fresh()->status)->toBe('failed');
-    expect($run->fresh()->reason)->toBe('deadline_elapsed');
+    expect($run->fresh()->reason)->toBe('observation_missed_deadline');
+    expect($run->fresh()->getRawOriginal('first_observed_at_utc'))->toBeNull();
+    expect($run->fresh()->getRawOriginal('last_observed_at_utc'))->toBeNull();
+    expect($run->receipt()->exists())->toBeFalse();
 });
 
 test('F02 follow-up expiry preserves the last validated failure reason', function () {
@@ -423,4 +427,23 @@ test('strict follow-up recovery skips inactive invalid and saturated generations
     Bus::shouldReceive('dispatch')->never();
     $recovery->reconcile();
     expect($run->fresh()->getRawOriginal('followup_dispatch_not_before_utc'))->toBe($lease);
+});
+
+test('strict initial worker arriving after original deadline does not scan or publish follow-up', function () {
+    $scheduled = $this->instant->startOfMinute()->subMinutes(3);
+    $run = app(ExternalBackupOccurrenceClaimService::class)->claim($this->rule->id, $scheduled);
+    file_put_contents($this->inbox . '/synthetic_late.cfg', 'SYNTHETIC-CONTENTS');
+    $job = new ExternalBackupStartObservationJob($this->rule->id, $scheduled->format('Y-m-d H:i:s'));
+    app()->call([$job, 'handle']);
+    $saved = $run->fresh();
+    expect($saved->status)->toBe('failed');
+    expect($saved->reason)->toBe('observation_missed_deadline');
+    expect($saved->getRawOriginal('first_observed_at_utc'))->toBeNull();
+    expect($saved->getRawOriginal('last_observed_at_utc'))->toBeNull();
+    expect($saved->matched_filename)->toBeNull();
+    expect($saved->getRawOriginal('deadline_at_utc'))->toBe($scheduled->addSeconds(120)->format('Y-m-d H:i:s'));
+    expect($saved->receipt()->exists())->toBeFalse();
+    Queue::assertNothingPushed();
+    app()->call([$job, 'handle']);
+    expect($run->fresh()->getRawOriginal())->toBe($saved->getRawOriginal());
 });
