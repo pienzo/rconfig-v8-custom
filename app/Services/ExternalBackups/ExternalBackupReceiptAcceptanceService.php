@@ -64,6 +64,7 @@ final class ExternalBackupReceiptAcceptanceService
         return DB::transaction(function () use ($runId, $instant, $filename, $descriptorEvidence, $expectedObservationGeneration, $observedAt, $scan): ExternalBackupCheckRun {
             $run = ExternalBackupCheckRun::query()->whereKey($runId)->lockForUpdate()->firstOrFail();
             $token = $this->tokens->fromDescriptorEvidence((int) $run->device_id, $filename, $descriptorEvidence);
+            (new ExternalBackupDeliveryAdmission($this->tokens))->assertForReceipt($run, $token, $instant);
             $receipt = $run->receipt()->first();
 
             if ($run->status === 'success') {

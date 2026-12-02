@@ -7,6 +7,9 @@ return [
     // OFF until trusted F02 upload-finalization and descriptor handoff pass staging.
     'receipt_acceptance_enabled' => (bool) env('RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED', false),
     'receipt_hmac_key' => env('RCONFIG_F02_RECEIPT_HMAC_KEY', ''),
+    // Strict operational acceptance must require trusted publication. OFF only
+    // for the existing gated compatibility/synthetic path until publisher approval.
+    'trusted_delivery_required' => env('RCONFIG_F02_TRUSTED_DELIVERY_REQUIRED', false),
     // Dormant until receipt acceptance and a reviewed staging deployment.
     'finalization_approved' => env('RCONFIG_F02_FINALIZATION_APPROVED', false),
     'runtime_enabled' => (bool) env('RCONFIG_F02_RUNTIME_ENABLED', false),
