@@ -62,7 +62,8 @@ foreach ([
 }
 if ($phase !== 'seed') {
     upgradeCheck(config('external-backups.catchup_enabled') === false
-        && config('external-backups.catchup_epoch') === '', 'strict recovery disabled');
+        && config('external-backups.catchup_epoch') === ''
+        && config('external-backups.trusted_delivery_required') === false, 'strict recovery and trusted delivery disabled');
     foreach (['runtime_enabled', 'queue_enabled', 'scheduler_enabled', 'dispatch_enabled',
         'catchup_enabled', 'activation_api_enabled', 'manual_probe_enabled', 'manual_dispatch_enabled', 'manual_api_enabled'] as $flag) {
         upgradeCheck(config('local-backup-presence.' . $flag) === false, 'new feature disabled ' . $flag);
@@ -83,9 +84,11 @@ $expected = [
     '2026_12_01_110000_add_stability_baseline_to_external_backup_check_runs',
     '2026_12_01_140000_add_followup_dispatch_cooldown_to_external_backup_check_runs',
     '2026_12_01_220000_add_scheduler_checkpoint_to_external_backup_rules',
+    '2026_12_02_200000_create_external_backup_delivery_admissions',
 ];
 $tables = ['local_backup_presence_rules', 'local_backup_presence_runs',
-    'local_backup_presence_activation_lock', 'local_backup_presence_manual_sessions'];
+    'local_backup_presence_activation_lock', 'local_backup_presence_manual_sessions',
+    'external_backup_delivery_admissions'];
 $files = [];
 foreach (glob(database_path('migrations/*.php')) ?: [] as $file) {
     $files[basename($file, '.php')] = hash_file('sha256', $file);
@@ -153,7 +156,7 @@ if ($phase === 'seed') {
 upgradeCheck(is_file($statePath) && ! is_link($statePath) && fileowner($statePath) === 1000
     && (fileperms($statePath) & 0777) === 0600, 'owned protected state file');
 $saved = json_decode((string) file_get_contents($statePath), true, 512, JSON_THROW_ON_ERROR);
-upgradeCheck(count($files) === 94 && count($saved['files']) === 82
+upgradeCheck(count($files) === 95 && count($saved['files']) === 82
     && array_intersect_key($files, $saved['files']) === $saved['files']
     && array_keys(array_diff_key($files, $saved['files'])) === $expected, 'exact additive migration file allowlist');
 $assertPreserved = static function () use ($saved, $coreState, $redisKey, $emptyOtherLedgers): void {
@@ -166,9 +169,9 @@ $assertPreserved = static function () use ($saved, $coreState, $redisKey, $empty
 };
 $assertUpgraded = static function () use ($ledger, $saved, $expected, $tables, $assertPreserved): void {
     $rows = $ledger();
-    upgradeCheck(count($rows) === 94 && array_slice($rows, 0, 82) === $saved['ledger']
+    upgradeCheck(count($rows) === 95 && array_slice($rows, 0, 82) === $saved['ledger']
         && array_column(array_slice($rows, 82), 'migration') === $expected
-        && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'original ledger and exact twelve additions');
+        && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'original ledger and exact thirteen additions');
     foreach ($tables as $table) {
         upgradeCheck(Schema::hasTable($table), 'new table exists ' . $table);
         if ($table !== 'local_backup_presence_activation_lock') {

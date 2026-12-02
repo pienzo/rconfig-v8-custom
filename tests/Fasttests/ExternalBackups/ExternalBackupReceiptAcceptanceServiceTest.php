@@ -5,6 +5,7 @@ use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupDeliveryAdmission;
 use App\Services\ExternalBackups\ExternalBackupOccurrenceClaimService;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
 use App\Services\ExternalBackups\ExternalBackupReceiptTokenFactory;
@@ -54,6 +55,7 @@ afterEach(function () {
     config()->set('external-backups.receipt_acceptance_enabled', false);
     config()->set('external-backups.finalization_approved', false);
     config()->set('external-backups.receipt_hmac_key', '');
+    config()->set('external-backups.trusted_delivery_required', false);
     $this->rollBackTransaction();
 });
 
@@ -373,4 +375,103 @@ test('strict receipt refuses a stale candidate observation generation', function
     $saved = $this->acceptance->accept($run->id, $when, 'backup_20261123.cfg', $this->evidence, $this->scheduled->addSeconds(13)->getTimestamp());
     expect($saved->status)->toBe('success');
     expect(ExternalBackupFileReceipt::count())->toBe(1);
+});
+
+test('F02 trusted admission is required and bound to the exact occurrence and physical descriptor', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $publisher = new ExternalBackupDeliveryAdmission(new ExternalBackupReceiptTokenFactory);
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $when = $this->scheduled->addSeconds(14);
+    $filename = 'backup_20261123.cfg';
+    $nonce = str_repeat('a', 32);
+    $before = $run->getRawOriginal();
+
+    expect(fn () => $this->acceptance->accept($run->id, $when, $filename, $this->evidence))
+        ->toThrow(DomainException::class, 'trusted delivery admission');
+    expect(fn () => $publisher->register($run->id, $this->device->id + 1, $this->rule->id, $this->scheduled, $this->scheduled->addSeconds(120), $nonce, $filename, $this->evidence))
+        ->toThrow(DomainException::class, 'occurrence does not match');
+    expect(fn () => $publisher->register($run->id, $this->device->id, $this->rule->id + 1, $this->scheduled, $this->scheduled->addSeconds(120), $nonce, $filename, $this->evidence))
+        ->toThrow(DomainException::class, 'occurrence does not match');
+    expect(fn () => $publisher->register($run->id, $this->device->id, $this->rule->id, $this->scheduled->addMinute(), $this->scheduled->addSeconds(120), $nonce, $filename, $this->evidence))
+        ->toThrow(DomainException::class, 'occurrence does not match');
+    expect($run->fresh()->getRawOriginal())->toBe($before);
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(0);
+
+    $publisher->register($run->id, $this->device->id, $this->rule->id, $this->scheduled, $this->scheduled->addSeconds(120), $nonce, $filename, $this->evidence);
+    $admission = DB::table('external_backup_delivery_admissions')->where('check_run_id', $run->id)->first();
+    expect($admission->admission_token)->not->toBe($nonce);
+    expect($admission->file_token)->not->toBe($this->evidence['sha256']);
+    $publisher->register($run->id, $this->device->id, $this->rule->id, $this->scheduled, $this->scheduled->addSeconds(120), $nonce, $filename, $this->evidence);
+
+    $copy = $this->evidence;
+    $copy['inode']++;
+    // A copy or changed physical identity cannot use the admitted grant.
+    expect(fn () => $this->acceptance->accept($run->id, $when, $filename, $copy))
+        ->toThrow(DomainException::class, 'trusted delivery admission');
+    expect(fn () => $this->acceptance->accept($run->id, $when, 'backup_renamed.cfg', $this->evidence))
+        ->toThrow(DomainException::class, 'trusted delivery admission');
+    expect(fn () => $publisher->register($run->id, $this->device->id, $this->rule->id, $this->scheduled, $this->scheduled->addSeconds(120), $nonce, $filename, $copy))
+        ->toThrow(DomainException::class, 'immutable');
+    expect($run->fresh()->getRawOriginal())->toBe($before);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+
+    // A previously admitted run stays bound even if the mode is turned off.
+    config()->set('external-backups.trusted_delivery_required', false);
+    expect(fn () => $this->acceptance->accept($run->id, $when, $filename, $copy))
+        ->toThrow(DomainException::class, 'trusted delivery admission');
+    config()->set('external-backups.trusted_delivery_required', true);
+
+    $success = $this->acceptance->accept($run->id, $when, $filename, $this->evidence);
+    expect($success->status)->toBe('success');
+    expect($this->acceptance->accept($run->id, $when, $filename, $this->evidence)->getRawOriginal())->toBe($success->getRawOriginal());
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+});
+
+test('F02 reused admission is refused while identical content in a new authorized delivery is accepted', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $publisher = new ExternalBackupDeliveryAdmission(new ExternalBackupReceiptTokenFactory);
+    $filename = 'backup_20261123.cfg';
+    $nonce = str_repeat('b', 32);
+    $first = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $publisher->register($first->id, $this->device->id, $this->rule->id, $this->scheduled, $this->scheduled->addSeconds(120), $nonce, $filename, $this->evidence);
+    $this->acceptance->accept($first->id, $this->scheduled->addSeconds(14), $filename, $this->evidence);
+
+    $next = $this->scheduled->addMinute();
+    $second = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $next);
+    $fresh = $this->evidence;
+    $fresh['inode']++;
+    $fresh['mtime'] += 60;
+    $fresh['ctime'] += 60;
+    expect(fn () => $this->acceptance->accept($second->id, $next->addSeconds(14), $filename, $fresh))
+        ->toThrow(DomainException::class, 'trusted delivery admission');
+    expect(fn () => $publisher->register($second->id, $this->device->id, $this->rule->id, $next, $next->addSeconds(120), $nonce, $filename, $fresh))
+        ->toThrow(DomainException::class, 'already admitted');
+    expect(fn () => $publisher->register($second->id, $this->device->id, $this->rule->id, $next, $next->addSeconds(120), str_repeat('c', 32), $filename, $this->evidence))
+        ->toThrow(DomainException::class, 'already admitted');
+
+    $publisher->register($second->id, $this->device->id, $this->rule->id, $next, $next->addSeconds(120), str_repeat('c', 32), $filename, $fresh);
+    expect($this->acceptance->accept($second->id, $next->addSeconds(14), $filename, $fresh)->status)->toBe('success');
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(2);
+    expect(ExternalBackupFileReceipt::count())->toBe(2);
+});
+
+test('F02 trusted admission rejects early or expired publication and requires explicit approval', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $publisher = new ExternalBackupDeliveryAdmission(new ExternalBackupReceiptTokenFactory);
+    $run = f02SyntheticCandidate($this->claimer, $this->states, $this->rule->id, $this->scheduled);
+    $register = fn () => $publisher->register($run->id, $this->device->id, $this->rule->id, $this->scheduled, $this->scheduled->addSeconds(120), str_repeat('d', 32), 'backup_20261123.cfg', $this->evidence);
+
+    CarbonImmutable::setTestNow($this->scheduled->subSecond());
+    expect($register)->toThrow(DomainException::class, 'outside an active occurrence');
+    CarbonImmutable::setTestNow($this->scheduled->addSeconds(120));
+    expect($register)->toThrow(DomainException::class, 'outside an active occurrence');
+    CarbonImmutable::setTestNow($this->scheduled->addSeconds(14));
+    config()->set('external-backups.finalization_approved', false);
+    expect($register)->toThrow(DomainException::class, 'not approved');
+    config()->set('external-backups.finalization_approved', true);
+    config()->set('external-backups.trusted_delivery_required', false);
+    expect($register)->toThrow(DomainException::class, 'not approved');
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(0);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
