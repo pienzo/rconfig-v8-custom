@@ -102,7 +102,7 @@ $inspect = static function () use ($docker, $container, $inbox): array {
 
     return $info;
 };
-$ready = static function () use ($docker, $container): void {
+$ready = static function () use ($container): void {
     $limit = hrtime(true) + 10_000_000_000;
     do {
         $ping = new Process(['docker', 'exec', $container, 'redis-cli', 'ping'], null, null, null, 3);
@@ -149,7 +149,7 @@ try {
         $folder = $inbox . '/' . $device->id;
         outageCheck(mkdir($folder, 0700), 'private synthetic device directory');
         $folders[] = $folder;
-        $bytes = "synthetic closed backup " . $kind . "\n";
+        $bytes = 'synthetic closed backup ' . $kind . "\n";
         outageCheck(file_put_contents($folder . '/upload.tmp', $bytes) === strlen($bytes)
             && rename($folder . '/upload.tmp', $folder . '/synthetic.cfg')
             && chmod($folder . '/synthetic.cfg', 0600), 'synthetic closed file');
