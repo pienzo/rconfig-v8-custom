@@ -37,6 +37,11 @@ function f02RecordLockWaiting(int $waiter, int $holder, string $table): bool
     }
 
     if (f02LockEngine() === 'mariadb10.11') {
+        // InnoDB refreshes the common lock metadata cache only after an
+        // idle interval. The outer probes poll every 10 ms; allow a full
+        // 250 ms quiet interval here, including before the first read.
+        usleep(250000);
+
         return DB::selectOne(
             "SELECT 1 AS waiting FROM information_schema.INNODB_LOCK_WAITS w
              JOIN information_schema.INNODB_TRX r ON r.TRX_ID = w.REQUESTING_TRX_ID
