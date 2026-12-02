@@ -377,7 +377,6 @@ test('strict receipt refuses a stale candidate observation generation', function
     expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
 
-
 test('F02 trusted admission is required and bound to the exact occurrence and physical descriptor', function () {
     config()->set('external-backups.trusted_delivery_required', true);
     $publisher = new ExternalBackupDeliveryAdmission(new ExternalBackupReceiptTokenFactory);
