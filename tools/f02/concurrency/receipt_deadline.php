@@ -2,7 +2,7 @@
 
 /**
  * Hosted-only receipt transaction regression. No file ingestion, scheduler,
- * production publisher or external provider. Real MySQL row lock and UTC clock.
+ * production publisher or external provider. Real InnoDB row lock and UTC clock.
  */
 
 use App\Models\Device;
@@ -95,6 +95,8 @@ $fail = static function (Throwable $e): never {
     exit(1);
 };
 set_exception_handler($fail);
+require_once __DIR__ . '/lock_wait.php';
+$engine = f02LockEngine();
 
 if ($argc === 3 && $argv[1] === 'child') {
     $folder = $argv[2];
@@ -126,6 +128,7 @@ if ($argc === 3 && $argv[1] === 'child') {
     exit(0);
 }
 receiptLockCheck($argc === 1 && DB::transactionLevel() === 0, 'parent invocation');
+echo 'F02_RECEIPT_SQL_ENGINE=' . $engine . "\n";
 $device = null;
 $task = null;
 $rule = null;
@@ -185,16 +188,7 @@ try {
             $wait(static fn (): bool => is_file($folder . '/attempt'), $child, 'child attempt');
             $requested = receiptLockRead($folder . '/attempt')['requested'];
             receiptLockCheck(is_int($requested) && $requested < $deadline->getTimestamp(), 'request before deadline');
-            $wait(static fn (): bool => DB::selectOne(
-                "SELECT 1 AS waiting FROM performance_schema.data_lock_waits w
-                 JOIN performance_schema.data_locks l ON l.ENGINE = w.ENGINE AND l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
-                 JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID
-                 JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID
-                 WHERE r.PROCESSLIST_ID = ? AND b.PROCESSLIST_ID = ?
-                   AND l.OBJECT_SCHEMA = 'v8core_test' AND l.OBJECT_NAME = 'external_backup_check_runs'
-                   AND l.LOCK_TYPE = 'RECORD' LIMIT 1",
-                [$follower, $holder]
-            ) !== null, $child, 'actual receipt row lock wait');
+            $wait(static fn (): bool => f02RecordLockWaiting($follower, $holder, 'external_backup_check_runs'), $child, 'actual receipt row lock wait');
             receiptLockCheck(! is_file($folder . '/result') && receiptLockNow()->lessThan($deadline), 'blocked before deadline');
             if ($late) {
                 while (receiptLockNow()->lessThan($deadline->addSecond())) {

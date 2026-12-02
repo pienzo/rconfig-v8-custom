@@ -91,6 +91,8 @@ config([
     'external-backups.catchup_epoch' => 'hosted-checkpoint-crash-v1',
 ]);
 Queue::fake();
+require_once __DIR__ . '/lock_wait.php';
+$engine = f02LockEngine();
 DB::statement('SET SESSION innodb_lock_wait_timeout = 10');
 $connection = (int) DB::selectOne('SELECT CONNECTION_ID() AS id')->id;
 $service = app(ExternalBackupScheduleRecovery::class);
@@ -137,6 +139,7 @@ if (($argv[1] ?? '') === 'child') {
 }
 
 checkpointCheck(count($argv) === 1, 'parent invocation');
+echo 'F02_CHECKPOINT_SQL_ENGINE=' . $engine . "\n";
 $folder = realpath(sys_get_temp_dir()) . '/rconfig_f02_checkpoint_crash_' . bin2hex(random_bytes(8));
 $device = null;
 $task = null;
@@ -225,16 +228,7 @@ try {
     $survivor = $spawn('survivor');
     $waiter = $marker('survivor.attempt', $survivor);
     checkpointCheck($holder !== $waiter, 'distinct scheduler SQL sessions');
-    $wait(static fn (): bool => DB::selectOne(
-        "SELECT 1 AS waiting FROM performance_schema.data_lock_waits w
-         JOIN performance_schema.data_locks l ON l.ENGINE = w.ENGINE AND l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
-         JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID
-         JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID
-         WHERE r.PROCESSLIST_ID = ? AND b.PROCESSLIST_ID = ?
-           AND l.OBJECT_SCHEMA = 'v8core_test' AND l.OBJECT_NAME = 'external_backup_rules'
-           AND l.LOCK_TYPE = 'RECORD' LIMIT 1",
-        [$waiter, $holder]
-    ) !== null, $survivor, 'actual strict rule row lock wait');
+    $wait(static fn (): bool => f02RecordLockWaiting($waiter, $holder, 'external_backup_rules'), $survivor, 'actual strict rule row lock wait');
     checkpointCheck($update->isRunning() && $original() && ! is_file($folder . '/survivor.ready'), 'actual blocked competing scheduler');
     echo "F02_STRICT_CHECKPOINT_REAL_CONTENTION_OK (SYNTHETIC_ONLY)\n";
     $kill($update);

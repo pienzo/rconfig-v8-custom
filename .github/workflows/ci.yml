@@ -159,6 +159,104 @@ jobs:
       - name: Run Vitest
         run: npm test
 
+  mariadb-strict-contention:
+    name: F02 MariaDB 10.11 strict receipt and checkpoint contention
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Separate hosted runner and disposable database; never shares migrations
+    # with the MySQL suite. Only focused existing tests and two existing probes.
+    env:
+      APP_ENV: testing
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: v8core_test
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      TEST_DB_MYSQL_HOST: 127.0.0.1
+      TEST_DB_MYSQL_PORT: 3306
+      TEST_DB_MYSQL_DATABASE: v8core_test
+      TEST_DB_MYSQL_USERNAME: root
+      TEST_DB_MYSQL_PASSWORD: ""
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+      MAIL_MAILER: log
+      F02_SYNTHETIC_SQL_ENGINE: mariadb10.11
+
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: v8core_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc
+        with:
+          php-version: '8.4'
+          extensions: ftp, gd, ldap, sockets, pdo_mysql
+          coverage: none
+
+      - name: Prepare disposable environment
+        run: cp .env.example .env.testing
+
+      - name: Install Composer dependencies
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda
+
+      - name: Generate app key
+        run: php artisan key:generate --force
+
+      - name: Focused strict receipt and scheduler tests (migrate and seed)
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          php artisan test --compact tests/Fasttests/ExternalBackups/ExternalBackupReceiptAcceptanceServiceTest.php tests/Fasttests/ExternalBackups/ExternalBackupScheduleRecoveryTest.php
+
+      - name: Real MariaDB receipt row contention before and after deadline
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l tools/f02/concurrency/lock_wait.php
+          php -l tools/f02/concurrency/receipt_deadline.php
+          F02_SYNTHETIC_RECEIPT_LOCK=1 timeout 90 php tools/f02/concurrency/receipt_deadline.php | tee "$RUNNER_TEMP/f02-mariadb-receipt.log"
+          grep -Fxq 'F02_RECEIPT_SQL_ENGINE=mariadb10.11' "$RUNNER_TEMP/f02-mariadb-receipt.log"
+          grep -Fxq 'F02_RECEIPT_REAL_LOCK_BEFORE_DEADLINE_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-receipt.log"
+          grep -Fxq 'F02_RECEIPT_REAL_LOCK_DEADLINE_REFUSED_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-receipt.log"
+          grep -Fxq 'F02_RECEIPT_REAL_LOCK_INTEGRITY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-receipt.log"
+
+      - name: Real MariaDB checkpoint contention and SIGKILL rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l tools/f02/concurrency/scheduler_checkpoint_crash.php
+          F02_SYNTHETIC_CHECKPOINT_CRASH=1 timeout 240 php tools/f02/concurrency/scheduler_checkpoint_crash.php | tee "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+          grep -Fxq 'F02_CHECKPOINT_SQL_ENGINE=mariadb10.11' "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_INSERT_SIGKILL_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_REAL_CONTENTION_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_UPDATE_SIGKILL_SURVIVOR_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_POSTCOMMIT_SIGKILL_REPLAY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_SIGKILL_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-mariadb-checkpoint.log"
+
   tests:
     name: Tests (Unit + Fasttests)
     runs-on: ubuntu-latest

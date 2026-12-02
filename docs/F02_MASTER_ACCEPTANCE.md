@@ -120,3 +120,7 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Strict actual Redis daemon outage R06.B (candidate #371)
 
 #370 accepted 14/14, merged `455e18c7a4ca16f9a8eed6067b332e38f35a79aa`. Dedicated loopback Redis container actually stopped/restarted; real initial and follow-up publish failures leave original SQL evidence, actual recovery events after cooldown and real Redis workers/native receipt, exact replay and cleanup. Direct initial handler during outage models an already-held job; not full Horizon or scheduler daemon restart. Shared CI daemon unchanged; no app/schema/default/provider/VM change. Six markers required, exact-head CI pending. No reduction of agreed release requirements.
+
+### Strict MariaDB 10.11 actual contention (candidate #373)
+
+#372 accepted 5/5, merged `a1b78f17cf1aef2f5e05ade9248d1cd41c6bf8c8`. Reuse actual receipt deadline and checkpoint SIGKILL probes with explicit MySQL 8/MariaDB 10.11 engine verification and exact row-lock waiter/holder evidence. MariaDB runs focused existing tests and eight existing real markers on separate hosted runner; no duplicate full suite or runtime/schema/default/VM change. MariaDB lock metadata reference: https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-innodb-tables/information-schema-innodb_lock_waits-table . Trusted publication identity and full daemon lifecycle remain separate gates. Exact-head CI required.
