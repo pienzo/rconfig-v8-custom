@@ -6,6 +6,7 @@
  */
 
 use App\Http\Controllers\Api\WhatsAppTemplateDraftController;
+use App\Services\ExternalBackups\ExternalBackupPublicationAdmission;
 use App\Services\ExternalBackups\ExternalBackupRuleActivation;
 use App\Services\Notifications\ExternalBackupWhatsAppDispatcher;
 use App\Services\Notifications\NativeBackupNotificationDispatcher;
@@ -27,11 +28,12 @@ imageCheck(! is_writable($root . '/app'), 'immutable application files');
 require $root . '/vendor/autoload.php';
 
 foreach ([
-    'pdo_mysql', 'gd', 'ldap', 'pcntl', 'redis', 'snmp', 'gmp', 'intl', 'openssl',
+    'pdo_mysql', 'gd', 'ldap', 'pcntl', 'redis', 'snmp', 'gmp', 'intl', 'openssl', 'sodium',
 ] as $extension) {
     imageCheck(extension_loaded($extension), 'PHP extension ' . $extension);
 }
 foreach ([
+    ExternalBackupPublicationAdmission::class,
     ExternalBackupRuleActivation::class,
     ExternalBackupWhatsAppDispatcher::class,
     NativeBackupNotificationDispatcher::class,
@@ -41,7 +43,7 @@ foreach ([
 }
 
 foreach ([
-    'external-backups' => ['runtime_enabled', 'queue_enabled', 'receipt_acceptance_enabled', 'finalization_approved'],
+    'external-backups' => ['runtime_enabled', 'queue_enabled', 'receipt_acceptance_enabled', 'finalization_approved', 'trusted_delivery_required'],
     'custom-backup-notifications' => ['enabled'],
     'rconfig-native-backup-notifications' => ['enabled'],
     'rconfig-telegram' => ['enabled'],
@@ -53,6 +55,12 @@ foreach ([
         imageCheck(($settings[$flag] ?? null) === false, 'disabled default ' . $name . '.' . $flag);
     }
 }
+
+$publisher = require $root . '/config/external-backups.php';
+imageCheck(($publisher['publisher_public_key'] ?? null) === '', 'no configured publisher key');
+$keys = sodium_crypto_sign_keypair();
+$signature = sodium_crypto_sign_detached('synthetic image proof', sodium_crypto_sign_secretkey($keys));
+imageCheck(sodium_crypto_sign_verify_detached($signature, 'synthetic image proof', sodium_crypto_sign_publickey($keys)), 'Ed25519 capability');
 
 $build = $root . '/public/build';
 $manifest = json_decode((string) file_get_contents($build . '/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
