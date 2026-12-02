@@ -75,7 +75,7 @@ final class ExternalBackupPublicationAdmission
             'mtime' => $mtime,
             'ctime' => $ctime,
         ];
-        $candidate = collect($scan['files'])->firstWhere('filename', $filename);
+        $candidate = collect($scan['files'])->first(static fn (array $file): bool => $file['filename'] === $filename);
         // Compare by field, not by associative-array insertion order.
         if (! is_array($candidate)) {
             throw new DomainException('F02 publication file is not an eligible candidate.');
@@ -90,6 +90,11 @@ final class ExternalBackupPublicationAdmission
         if (! hash_equals($sha256, $evidence['sha256'])
             || $evidence['mtime_ns'] !== $mtimeNs || $evidence['ctime_ns'] !== $ctimeNs) {
             throw new DomainException('F02 publication descriptor does not match.');
+        }
+
+        $finishedAt = CarbonImmutable::now('UTC')->startOfSecond();
+        if ($finishedAt->lessThan($now) || $finishedAt->greaterThanOrEqualTo($deadline)) {
+            throw new DomainException('F02 publication verification exceeded its original window.');
         }
 
         // Do not register caller-supplied digest evidence or a pre-rename
@@ -122,7 +127,7 @@ final class ExternalBackupPublicationAdmission
         try {
             // Fixed positional JSON list: no duplicate object keys or
             // canonicalization ambiguity between producer and verifier.
-            $claim = json_decode($payload, true, 4, JSON_THROW_ON_ERROR);
+            $claim = json_decode($payload, false, 4, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             throw new DomainException('F02 publication payload is invalid.');
         }
