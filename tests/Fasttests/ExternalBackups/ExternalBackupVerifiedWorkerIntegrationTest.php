@@ -6,6 +6,7 @@ use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupFileReceipt;
 use App\Models\ExternalBackupRule;
 use App\Models\Task;
+use App\Services\ExternalBackups\ExternalBackupDeliveryAdmission;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
@@ -82,6 +83,7 @@ beforeEach(function () {
         'mtime_ns' => 0,
         'ctime_ns' => 0,
     ];
+    $this->descriptorEvidence = $evidence;
     $this->helper = tempnam(sys_get_temp_dir(), 'f02-proof-');
     file_put_contents($this->helper, "#!/bin/sh\nprintf '%s\\n' " . escapeshellarg(json_encode($evidence, JSON_THROW_ON_ERROR)) . "\n");
     chmod($this->helper, 0700);
@@ -108,6 +110,7 @@ afterEach(function () {
         'receipt_acceptance_enabled' => false,
         'finalization_approved' => false,
         'receipt_hmac_key' => '',
+        'trusted_delivery_required' => false,
         'safe_digest_binary' => '',
     ] as $key => $value) {
         config()->set('external-backups.' . $key, $value);
@@ -138,6 +141,34 @@ test('F02 follow-up connects two stable observations to one receipt and durable 
     f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
     expect(ExternalBackupFileReceipt::count())->toBe(1);
     expect($this->run->fresh()->status)->toBe('success');
+});
+
+test('F02 strict worker requires trusted delivery and retries the same generation after admission', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $before = $this->run->fresh()->getRawOriginal();
+    f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+    expect($this->run->fresh()->getRawOriginal())->toBe($before);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+
+    app(ExternalBackupDeliveryAdmission::class)->register(
+        $this->run->id,
+        $this->device->id,
+        $this->rule->id,
+        $this->instant->subMinute(),
+        $this->instant->addMinute(),
+        str_repeat('e', 32),
+        basename($this->file),
+        $this->descriptorEvidence
+    );
+    f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+    $saved = $this->run->fresh();
+    expect($saved->status)->toBe('success');
+    expect($saved->stability_baseline)->toBeNull();
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
+    f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+    expect($this->run->fresh()->getRawOriginal())->toBe($saved->getRawOriginal());
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
+    expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
 
 test('F02 follow-up leaves a stable candidate PENDING while receipt gate is OFF', function () {
