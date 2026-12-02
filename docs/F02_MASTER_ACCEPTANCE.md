@@ -108,3 +108,7 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Strict real missed scheduler tick R05.C (candidate #365)
 
 #364 accepted 21/21, merged `b86c891289b41257283b688e940ce470876e2ede`. Hosted-only independent scheduler processes and actual omitted UTC due minute; two rules with original short/long deadlines, expired slot with no observation, open slot via existing R02 real Redis and native receipt. Same-minute replay and exact cleanup required. No runtime/default/schema/VM changes. Actual scheduler daemon/service lifecycle, concurrent crash and Redis daemon outage remain separate from this selected-event subprocess probe. Exact-head CI required.
+
+### Strict scheduler checkpoint contention and SIGKILL R05.D (candidate #367)
+
+#366 accepted 5/5, merged `d6ad0712105bb3f00f8eb17ffa6044bacabf69ab`. Actual recovery service, real UTC ticks, independent MySQL sessions, test-local query barriers after first insert and checkpoint update, actual InnoDB rule-row lock waiter, rollback on SIGKILL and surviving scheduler commits two exact slots, postcommit SIGKILL/replay. Queue fake in SQL-only probe; real Redis/Horizon/native receipt separately mandatory. No app/schema/default/VM change. No full daemon lifecycle, pending unobserved expiry or actual Redis daemon outage coverage yet. Exact-head CI required.

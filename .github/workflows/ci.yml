@@ -370,6 +370,20 @@ jobs:
           grep -Fxq 'F02_STRICT_CATCHUP_REAL_NATIVE_RECEIPT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-real-catchup.log"
           grep -Fxq 'F02_STRICT_CATCHUP_REAL_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-real-catchup.log"
 
+      - name: Test F02 strict scheduler checkpoint SIGKILL and contention (hosted only)
+        # Actual recovery service and MySQL lock waits. Only owned test children.
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l tools/f02/concurrency/scheduler_checkpoint_crash.php
+          F02_SYNTHETIC_CHECKPOINT_CRASH=1 MAIL_MAILER=log \
+            timeout 240 php tools/f02/concurrency/scheduler_checkpoint_crash.php | tee "$RUNNER_TEMP/f02-checkpoint-crash.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_INSERT_SIGKILL_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_REAL_CONTENTION_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_UPDATE_SIGKILL_SURVIVOR_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_POSTCOMMIT_SIGKILL_REPLAY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
+          grep -Fxq 'F02_STRICT_CHECKPOINT_SIGKILL_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
+
       - name: Test actual F02 schedule event through Horizon and native receipt (hosted only)
         # Dedicated Redis logical DBs on the disposable service, no provider.
         shell: bash
