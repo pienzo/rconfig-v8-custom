@@ -384,6 +384,44 @@ jobs:
           grep -Fxq 'F02_STRICT_CHECKPOINT_POSTCOMMIT_SIGKILL_REPLAY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
           grep -Fxq 'F02_STRICT_CHECKPOINT_SIGKILL_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-checkpoint-crash.log"
 
+      - name: Test F02 real dedicated Redis daemon outage and recovery (hosted only)
+        # Separate loopback daemon, never stop the shared CI Redis service.
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          php -l tools/f02/queue/redis_daemon_outage.php
+          inbox="$(mktemp -d "$RUNNER_TEMP/rconfig-f02-outage.XXXXXXXX")"
+          chmod 700 "$inbox"
+          cid=""
+          cleanup() {
+            if [[ "$cid" =~ ^[a-f0-9]{64}$ ]]; then docker rm -f "$cid" >/dev/null; fi
+            rmdir "$inbox"
+            rm -f "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          }
+          trap cleanup EXIT
+          cid="$(docker run -d --label "rconfig.f02.synthetic-outage=$(basename "$inbox")" \
+            --publish 127.0.0.1:16379:6379 --security-opt no-new-privileges \
+            redis:7-alpine redis-server --save "" --appendonly no)"
+          F02_SYNTHETIC_REDIS_OUTAGE=1 F02_OUTAGE_CONTAINER="$cid" TIMEZONE=UTC \
+            REDIS_PORT=16379 REDIS_DB=13 REDIS_CACHE_DB=14 \
+            QUEUE_CONNECTION=redis CACHE_DRIVER=redis CACHE_STORE=redis MAIL_MAILER=log \
+            RCONFIG_F02_RUNTIME_ENABLED=true RCONFIG_F02_QUEUE_ENABLED=true \
+            RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED=true RCONFIG_F02_FINALIZATION_APPROVED=true \
+            RCONFIG_F02_CATCHUP_ENABLED=false \
+            RCONFIG_F02_RECEIPT_HMAC_KEY="base64:$(openssl rand -base64 32)" \
+            RCONFIG_EXTERNAL_BACKUP_INTAKE_ROOT="$inbox" \
+            RCONFIG_F02_NATIVE_DIGEST_BINARY="$RUNNER_TEMP/rconfig-f02-safe-digest" \
+            RCONFIG_CUSTOM_BACKUP_NOTIFICATIONS_ENABLED=false RCONFIG_NATIVE_BACKUP_NOTIFICATIONS_ENABLED=false \
+            RCONFIG_TELEGRAM_ENABLED=false RCONFIG_BACKUP_EMAIL_ENABLED=false RCONFIG_WHATSAPP_ENABLED=false \
+            timeout 240 php tools/f02/queue/redis_daemon_outage.php | tee "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          grep -Fxq 'F02_STRICT_REDIS_DAEMON_DOWN_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          grep -Fxq 'F02_STRICT_REDIS_DAEMON_SQL_RETAINED_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          grep -Fxq 'F02_STRICT_REDIS_DAEMON_RECONCILE_DOWN_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          grep -Fxq 'F02_STRICT_REDIS_DAEMON_RECOVERED_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          grep -Fxq 'F02_STRICT_REDIS_DAEMON_NATIVE_RECEIPTS_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+          grep -Fxq 'F02_STRICT_REDIS_DAEMON_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-redis-daemon-outage.log"
+
       - name: Test actual F02 schedule event through Horizon and native receipt (hosted only)
         # Dedicated Redis logical DBs on the disposable service, no provider.
         shell: bash

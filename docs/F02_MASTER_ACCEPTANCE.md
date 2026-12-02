@@ -116,3 +116,7 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Strict unobserved expiry and notification boundary R06.A (candidate #369)
 
 #368 accepted 5/5, merged `0955f17657823f3b4ef3904f4c25af65bca1d29a`. Never-observed pending expiry becomes FAILED observation_missed_deadline with no fabricated timestamps or filename, clears dispatch lease, no receipt. Two distinct missed-check reasons eligible for gated notifications only with elapsed original deadline and null observations/evidence/cooldowns/no receipt. Notification event time is the original logical deadline, not worker/scan time. Existing observed expiry and historical rows unchanged. No schema/default/provider/VM change. Actual daemon outage/concurrency on MariaDB and independent review remain. Exact-head CI required.
+
+### Strict actual Redis daemon outage R06.B (candidate #371)
+
+#370 accepted 14/14, merged `455e18c7a4ca16f9a8eed6067b332e38f35a79aa`. Dedicated loopback Redis container actually stopped/restarted; real initial and follow-up publish failures leave original SQL evidence, actual recovery events after cooldown and real Redis workers/native receipt, exact replay and cleanup. Direct initial handler during outage models an already-held job; not full Horizon or scheduler daemon restart. Shared CI daemon unchanged; no app/schema/default/provider/VM change. Six markers required, exact-head CI pending. No reduction of agreed release requirements.
