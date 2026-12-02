@@ -66,6 +66,7 @@ final class ExternalBackupRunStateService
     /**
      * Fail an uncompleted occurrence only when its deadline has elapsed.
      * A repeat expiration returns the original terminal row unchanged.
+     * A never-observed occurrence records a missed observation, not a scan.
      */
     public function expire(int $runId, CarbonImmutable $observedAt, string $reason = 'deadline_elapsed', ?string $filename = null): ExternalBackupCheckRun
     {
@@ -146,6 +147,30 @@ final class ExternalBackupRunStateService
                 }
 
                 return $run; // No timestamp churn on retry.
+            }
+
+            if ($terminal) {
+                $first = $run->getRawOriginal('first_observed_at_utc');
+                if (($first === null) !== ($last === null)) {
+                    throw new DomainException('Incomplete stored external backup observation.');
+                }
+
+                if ($first === null) {
+                    if ($run->reason !== null || $run->matched_filename !== null || $run->stability_baseline !== null
+                        || $run->getRawOriginal('followup_dispatch_not_before_utc') !== null) {
+                        throw new DomainException('Unobserved external backup occurrence has inconsistent evidence.');
+                    }
+
+                    // A deadline decision is not a filesystem observation.
+                    // Ignore caller diagnostics: no scan was ever persisted.
+                    $run->status = 'failed';
+                    $run->reason = 'observation_missed_deadline';
+                    $run->initial_dispatch_not_before_utc = null;
+                    $run->followup_dispatch_not_before_utc = null;
+                    $run->save();
+
+                    return $run->refresh();
+                }
             }
 
             $instant = $utc->format('Y-m-d H:i:s');

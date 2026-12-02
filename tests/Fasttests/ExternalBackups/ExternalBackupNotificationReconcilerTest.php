@@ -190,3 +190,73 @@ test('a blocked first batch does not starve later eligible external outcomes', f
     $this->reconciler->enqueue();
     Queue::assertPushed(ExternalBackupNotificationJob::class, fn ($job): bool => $job->runId === $ids[0]);
 });
+
+test('both missed-check reasons reconcile and render the original logical deadline without inventing evidence', function (string $reason, string $message) {
+    $this->run->update([
+        'reason' => $reason, 'first_observed_at_utc' => null,
+        'last_observed_at_utc' => null, 'matched_filename' => null,
+    ]);
+    $ledger = app(ExternalBackupNotificationLedger::class);
+    $messages = app(ExternalBackupNotificationMessage::class);
+    expect($this->reconciler->eligible($this->run->id, 'telegram'))->toBeTrue();
+    $metadata = $messages->metadata($this->run);
+    expect($metadata['event'])->toBe('backup.failed');
+    expect($metadata['values']['backup.error'])->toBe($message);
+    expect($metadata['values']['backup.timestamp'])->toBe('2026-01-01 00:02:00 UTC');
+    expect($metadata['values']['event.timestamp'])->toBe('2026-01-01 00:02:00 UTC');
+    expect($metadata['values']['backup.filename'])->toBeNull();
+    $this->reconciler->enqueue();
+    Queue::assertPushed(ExternalBackupNotificationJob::class, fn ($job) => $job->runId === $this->run->id && $job->channel === 'telegram');
+    $id = $ledger->reconcile($this->run->id, 'telegram', 'primary');
+    expect($id)->not->toBeNull();
+    expect($ledger->reconcile($this->run->id, 'telegram', 'primary'))->toBe($id);
+    expect(DB::table('custom_backup_notification_deliveries')->count())->toBe(1);
+})->with([
+    ['scheduler_missed_deadline', 'Scheduled backup check missed its deadline without an observation'],
+    ['observation_missed_deadline', 'Backup check deadline elapsed without an observation'],
+]);
+
+test('missed-check outcome refuses future deadlines partial observations stale evidence and receipts', function () {
+    $valid = [
+        'status' => 'failed', 'reason' => 'observation_missed_deadline',
+        'first_observed_at_utc' => null, 'last_observed_at_utc' => null,
+        'matched_filename' => null, 'deadline_at_utc' => '2026-01-01 00:02:00',
+    ];
+    $ledger = app(ExternalBackupNotificationLedger::class);
+    $messages = app(ExternalBackupNotificationMessage::class);
+    foreach ([
+        ['reason' => 'OBSERVATION_MISSED_DEADLINE'],
+        ['reason' => 'missing'],
+        ['status' => 'success'],
+        ['deadline_at_utc' => '2099-01-01 00:00:00'],
+        ['deadline_at_utc' => '2026-01-01 00:00:00'],
+        ['first_observed_at_utc' => '2026-01-01 00:00:30'],
+        ['last_observed_at_utc' => '2026-01-01 00:02:00'],
+        ['matched_filename' => 'synthetic.cfg'],
+    ] as $invalid) {
+        $this->run->update(array_replace($valid, $invalid));
+        expect($this->reconciler->eligible($this->run->id, 'telegram'))->toBeFalse();
+        expect($ledger->reconcile($this->run->id, 'telegram', 'primary'))->toBeNull();
+        expect(fn () => $messages->metadata($this->run))->toThrow(DomainException::class);
+    }
+    $this->run->update($valid);
+    $this->run->initial_dispatch_not_before_utc = '2026-01-01 00:01:00';
+    $this->run->save();
+    expect($this->reconciler->eligible($this->run->id, 'telegram'))->toBeFalse();
+    $this->run->initial_dispatch_not_before_utc = null;
+    $this->run->stability_baseline = ['version' => 1];
+    $this->run->save();
+    expect($this->reconciler->eligible($this->run->id, 'telegram'))->toBeFalse();
+    $this->run->stability_baseline = null;
+    $this->run->save();
+    ExternalBackupFileReceipt::create([
+        'check_run_id' => $this->run->id, 'device_id' => $this->run->device_id,
+        'verified_file_token' => str_repeat('f', 64), 'accepted_at_utc' => '2026-01-01 00:01:00',
+    ]);
+    expect($this->reconciler->eligible($this->run->id, 'telegram'))->toBeFalse();
+    expect($ledger->reconcile($this->run->id, 'telegram', 'primary'))->toBeNull();
+    expect(fn () => $messages->metadata($this->run))->toThrow(DomainException::class);
+    $this->reconciler->enqueue();
+    Queue::assertNothingPushed();
+    expect(DB::table('custom_backup_notification_deliveries')->count())->toBe(0);
+});

@@ -53,7 +53,6 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
             throw new InvalidArgumentException('Invalid F02 scheduled instant.');
         }
 
-        $now = CarbonImmutable::now('UTC')->startOfSecond();
         try {
             $run = $claimer->claim($this->ruleId, $scheduled);
         } catch (DomainException) {
@@ -70,8 +69,14 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
             throw new RuntimeException('Invalid stored F02 deadline UTC.');
         }
 
+        // Claim may have waited on SQL. Sample the wall clock afterwards.
+        $now = CarbonImmutable::now('UTC')->startOfSecond();
         if ($now->greaterThanOrEqualTo($deadline)) {
-            $runStates->expire($run->id, $now, 'deadline_elapsed');
+            try {
+                $runStates->expire($run->id, $now, 'deadline_elapsed');
+            } catch (DomainException) {
+                // A concurrent finalization or inconsistent row won.
+            }
 
             return;
         }

@@ -112,3 +112,7 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Strict scheduler checkpoint contention and SIGKILL R05.D (candidate #367)
 
 #366 accepted 5/5, merged `d6ad0712105bb3f00f8eb17ffa6044bacabf69ab`. Actual recovery service, real UTC ticks, independent MySQL sessions, test-local query barriers after first insert and checkpoint update, actual InnoDB rule-row lock waiter, rollback on SIGKILL and surviving scheduler commits two exact slots, postcommit SIGKILL/replay. Queue fake in SQL-only probe; real Redis/Horizon/native receipt separately mandatory. No app/schema/default/VM change. No full daemon lifecycle, pending unobserved expiry or actual Redis daemon outage coverage yet. Exact-head CI required.
+
+### Strict unobserved expiry and notification boundary R06.A (candidate #369)
+
+#368 accepted 5/5, merged `0955f17657823f3b4ef3904f4c25af65bca1d29a`. Never-observed pending expiry becomes FAILED observation_missed_deadline with no fabricated timestamps or filename, clears dispatch lease, no receipt. Two distinct missed-check reasons eligible for gated notifications only with elapsed original deadline and null observations/evidence/cooldowns/no receipt. Notification event time is the original logical deadline, not worker/scan time. Existing observed expiry and historical rows unchanged. No schema/default/provider/VM change. Actual daemon outage/concurrency on MariaDB and independent review remain. Exact-head CI required.

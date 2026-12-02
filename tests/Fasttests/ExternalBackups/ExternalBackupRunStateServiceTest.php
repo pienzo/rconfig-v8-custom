@@ -101,13 +101,21 @@ test('expiration at the deadline records terminal failure without receipt', func
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
 
-test('expiration without a previous observation records first and last at deadline', function () {
+test('expiration without a previous observation preserves null timestamps and clears dispatch lease', function () {
+    $this->run->initial_dispatch_not_before_utc = $this->deadline->addMinute()->format('Y-m-d H:i:s');
+    $this->run->save();
     $terminal = $this->service->expire($this->run->id, $this->deadline);
 
     expect($terminal->status)->toBe('failed');
-    expect($terminal->reason)->toBe('deadline_elapsed');
-    expect($terminal->getRawOriginal('first_observed_at_utc'))->toBe('2026-11-22 16:00:00');
-    expect($terminal->getRawOriginal('last_observed_at_utc'))->toBe('2026-11-22 16:00:00');
+    expect($terminal->reason)->toBe('observation_missed_deadline');
+    expect($terminal->getRawOriginal('first_observed_at_utc'))->toBeNull();
+    expect($terminal->getRawOriginal('last_observed_at_utc'))->toBeNull();
+    expect($terminal->matched_filename)->toBeNull();
+    expect($terminal->stability_baseline)->toBeNull();
+    expect($terminal->getRawOriginal('initial_dispatch_not_before_utc'))->toBeNull();
+    expect($terminal->getRawOriginal('followup_dispatch_not_before_utc'))->toBeNull();
+    expect($terminal->getRawOriginal('deadline_at_utc'))->toBe($this->deadline->format('Y-m-d H:i:s'));
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
 
 test('terminal retries cannot overwrite the original failure or observation times', function () {
@@ -117,9 +125,9 @@ test('terminal retries cannot overwrite the original failure or observation time
     $replay = $this->service->expire($this->run->id, $this->deadline->addHour(), 'unsafe_file', 'replacement.cfg');
 
     expect($replay->id)->toBe($terminal->id);
-    expect($replay->reason)->toBe('missing');
+    expect($replay->reason)->toBe('observation_missed_deadline');
     expect($replay->matched_filename)->toBeNull();
-    expect($replay->getRawOriginal('last_observed_at_utc'))->toBe('2026-11-22 16:00:00');
+    expect($replay->getRawOriginal('last_observed_at_utc'))->toBeNull();
     expect($replay->getRawOriginal('updated_at'))->toBe($updatedAt);
 });
 
@@ -190,7 +198,7 @@ test('two devices retain independent failure timelines and no file receipts', fu
     expect($this->run->fresh()->status)->toBe('pending');
     expect($run2->fresh()->status)->toBe('failed');
     expect($this->run->fresh()->reason)->toBe('stale');
-    expect($run2->fresh()->reason)->toBe('missing');
+    expect($run2->fresh()->reason)->toBe('observation_missed_deadline');
     expect(ExternalBackupFileReceipt::count())->toBe(0);
 });
 
@@ -258,4 +266,21 @@ test('strict follow-up generation is fenced again inside the SQL transition', fu
     expect(fn () => $this->service->advanceFollowUp($initial->id, $generation, $this->second->addSecond(), 'access', null, $scan))->toThrow(DomainException::class);
     expect(fn () => $this->service->advanceFollowUp($initial->id, $generation, $this->deadline, 'deadline_elapsed', null, terminal: true))->toThrow(DomainException::class);
     expect($initial->fresh()->getRawOriginal())->toBe($snapshot);
+});
+
+test('unobserved expiry refuses inconsistent partial observation or stale evidence without writes', function () {
+    foreach ([
+        ['first_observed_at_utc' => $this->first->format('Y-m-d H:i:s')],
+        ['last_observed_at_utc' => $this->first->format('Y-m-d H:i:s')],
+        ['reason' => 'missing'],
+        ['matched_filename' => 'synthetic.cfg'],
+    ] as $invalid) {
+        $this->run->update(array_replace([
+            'first_observed_at_utc' => null, 'last_observed_at_utc' => null,
+            'reason' => null, 'matched_filename' => null,
+        ], $invalid));
+        $snapshot = $this->run->fresh()->getRawOriginal();
+        expect(fn () => $this->service->expire($this->run->id, $this->deadline))->toThrow(DomainException::class);
+        expect($this->run->fresh()->getRawOriginal())->toBe($snapshot);
+    }
 });
