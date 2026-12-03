@@ -140,7 +140,7 @@ try {
             'filename_pattern' => $sftp ? 'backup.cfg' : 'synthetic_*.cfg',
             'minimum_bytes' => $mixed && $index === 2 ? 1048576 : 1,
             'quiet_seconds' => 2,
-            'deadline_seconds' => ! $sftp ? 300 : ($mixed && $index === 2 ? 120 : 180),
+            'deadline_seconds' => ! $sftp || $managed ? 300 : ($mixed && $index === 2 ? 120 : 180),
             'clock_skew_seconds' => 5,
             'enabled' => true,
         ]);
