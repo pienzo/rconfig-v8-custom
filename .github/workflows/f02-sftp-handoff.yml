@@ -31,6 +31,14 @@ jobs:
           sh -n "$context/run.sh"
           python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())' "$context/handoff.py"
           docker build -t rconfig-f02-sftp-ci "$context"
+      - name: Validate dormant systemd timer and service templates
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          systemd-analyze verify --man=no \
+            tools/f02/publisher/systemd/rconfig-f02-tick@.service \
+            tools/f02/publisher/systemd/rconfig-f02-tick@.timer
+          printf '%s\n' 'F02_MANAGED_TIMER_UNIT_SYNTAX_OK (NO_INSTALL_OR_START)'
       - name: Protected managed publisher and signed final descriptor
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted

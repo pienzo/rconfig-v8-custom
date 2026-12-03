@@ -1,0 +1,31 @@
+[Unit]
+Description=rConfig F02 managed delivery reconciliation for device %i
+After=docker.service
+ConditionPathExists=/var/lib/rconfig-f02/timer-enabled/%i
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/
+ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/rconfig-f02/controller.py /var/lib/rconfig-f02 timer-tick %i
+TimeoutStartSec=360s
+TimeoutStopSec=15s
+KillMode=control-group
+Restart=no
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rconfig-f02
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETGID CAP_SETUID
