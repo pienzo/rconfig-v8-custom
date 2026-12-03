@@ -16,6 +16,7 @@ import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("publish.py").resolve()
+ISSUER = Path(__file__).with_name("issue_grant.py").resolve()
 UPLOADER = 2001
 PUBLISHER = 2002
 READER = 2004
@@ -49,6 +50,11 @@ class PublisherTest(unittest.TestCase):
         os.chown(self.key, PUBLISHER, PUBLISHER)
         self.key.chmod(0o600)
         self.now = int(time.time())
+        self.mapping = self.root / "device-bindings.json"
+        self.write(self.mapping, json.dumps({"version": 1, "publisher_uid": PUBLISHER,
+                   "publisher_gid": PUBLISHER, "devices": [
+                       {"device": DEVICE, "uploader_uid": UPLOADER, "reader_gid": READER}
+                   ]}).encode(), 0, 0, 0o600)
 
     def make_dir(self, name, uid, gid, mode):
         path = self.root / name
@@ -143,6 +149,57 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(subprocess.run(["/usr/bin/test", *args], user=uid, group=gid,
                                             extra_groups=[], timeout=5).returncode, expected)
         return st.st_ino
+
+    def test_authorized_grant_issuance_and_publisher(self):
+        scope = {"version": 1, "run": 10, "rule": 456, "device": DEVICE,
+                 "start": self.now - 10, "deadline": self.now + 120,
+                 "filename": "issued.cfg", "max_bytes": 4096}
+
+        def issue(value=scope, uid=UPLOADER, user=0):
+            return subprocess.run([sys.executable, str(ISSUER), str(self.root), str(uid)],
+                                  input=json.dumps(value).encode() + b"\n",
+                                  user=user, group=user, extra_groups=[],
+                                  capture_output=True, timeout=10)
+
+        def refused(result):
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr, b"F02 grant issuance refused.\n")
+
+        refused(issue(uid=READER))
+        refused(issue(dict(scope, device=DEVICE + 1)))
+        refused(issue(dict(scope, filename="../bad.cfg")))
+        refused(issue(dict(scope, deadline=self.now - 1)))
+        refused(issue(user=UPLOADER))
+        self.assertFalse(list(self.grants.iterdir()))
+        self.mapping.chmod(0o644)
+        refused(issue())
+        self.mapping.chmod(0o600)
+
+        result = issue()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        grant_path = self.grants / "10.json"
+        grant = json.loads(grant_path.read_bytes())
+        response = json.loads(result.stdout)
+        self.assertEqual(response["nonce"], grant["nonce"])
+        self.assertRegex(grant["nonce"], r"\A[a-f0-9]{32}\Z")
+        self.assertEqual(grant["uploader_uid"], UPLOADER)
+        self.assertEqual(grant["reader_gid"], READER)
+        self.assertEqual(grant_path.stat().st_uid, 0)
+        self.assertEqual(grant_path.stat().st_gid, PUBLISHER)
+        self.assertEqual(stat.S_IMODE(grant_path.stat().st_mode), 0o440)
+        original = grant_path.read_bytes()
+        original_inode = grant_path.stat().st_ino
+        self.assertEqual(issue().stdout, result.stdout)
+        refused(issue(dict(scope, rule=scope["rule"] + 1)))
+        refused(issue(dict(scope, filename="other.cfg")))
+        self.assertEqual(grant_path.read_bytes(), original)
+        self.assertEqual(grant_path.stat().st_ino, original_inode)
+        (self.grants / ".issue-11").touch()
+        refused(issue(dict(scope, run=11)))
+        self.assertFalse((self.grants / "11.json").exists())
+        self.upload(grant)
+        self.verify(self.call(grant), grant)
 
     def test_delivery_refusal_recovery_and_same_content(self):
         first = self.grant(1, "first.cfg")

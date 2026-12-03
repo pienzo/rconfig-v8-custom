@@ -30,7 +30,7 @@ def validate_scope(scope):
 
 
 def binding(root, scope, authenticated_uid, grants):
-    config = decode(bounded_read(root, "device-bindings.json", MAX_RECORD, 0, 0o600))
+    config = decode(bounded_read(root, "device-bindings.json", 131072, 0, 0o600))
     require(set(config) == {"version", "publisher_uid", "publisher_gid", "devices"}
             and type(config["version"]) is int and config["version"] == 1)
     for k in ("publisher_uid", "publisher_gid"):

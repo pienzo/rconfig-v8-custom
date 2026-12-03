@@ -8,6 +8,7 @@ use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupDeliveryAdmission;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
+use App\Services\ExternalBackups\ExternalBackupGrantAuthorization;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use App\Services\ExternalBackups\ExternalBackupPublicationAdmission;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
@@ -171,6 +172,57 @@ test('F02 strict worker requires trusted delivery and retries the same generatio
     expect($this->run->fresh()->getRawOriginal())->toBe($saved->getRawOriginal());
     expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
     expect(ExternalBackupFileReceipt::count())->toBe(1);
+});
+
+test('F02 local grant scope requires an actual eligible pending occurrence and its authenticated device', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $keys = sodium_crypto_sign_keypair();
+    config()->set('external-backups.publisher_public_key', 'base64:' . base64_encode(sodium_crypto_sign_publickey($keys)));
+    $this->task->device()->sync([$this->device->id]);
+    $service = app(ExternalBackupGrantAuthorization::class);
+    $name = basename($this->file);
+    $before = $this->run->fresh()->getRawOriginal();
+    $scope = [
+        'version' => 1,
+        'run' => $this->run->id,
+        'rule' => $this->rule->id,
+        'device' => $this->device->id,
+        'start' => $this->instant->subMinute()->getTimestamp(),
+        'deadline' => $this->instant->addMinute()->getTimestamp(),
+        'filename' => $name,
+        'max_bytes' => config('external-backups.max_digest_bytes'),
+    ];
+
+    expect($service->authorize($this->run->id, $this->device->id, $name))->toBe($scope);
+    expect(fn () => $service->authorize($this->run->id, $this->device->id + 1, $name))->toThrow(DomainException::class);
+    foreach (['../synthetic_today.cfg', 'other.txt', 'backup.ready.json'] as $invalid) {
+        expect(fn () => $service->authorize($this->run->id, $this->device->id, $invalid))->toThrow(DomainException::class);
+    }
+    config()->set('external-backups.trusted_delivery_required', false);
+    expect(fn () => $service->authorize($this->run->id, $this->device->id, $name))->toThrow(DomainException::class);
+    config()->set('external-backups.trusted_delivery_required', true);
+    $this->task->device()->detach();
+    expect(fn () => $service->authorize($this->run->id, $this->device->id, $name))->toThrow(DomainException::class);
+    $this->task->device()->sync([$this->device->id]);
+    CarbonImmutable::setTestNow($this->instant->addMinute());
+    expect(fn () => $service->authorize($this->run->id, $this->device->id, $name))->toThrow(DomainException::class);
+    CarbonImmutable::setTestNow($this->instant);
+    expect($service->authorize($this->run->id, $this->device->id, $name))->toBe($scope);
+    expect($this->run->fresh()->getRawOriginal())->toBe($before);
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(0);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+
+    app(ExternalBackupDeliveryAdmission::class)->register(
+        $this->run->id,
+        $this->device->id,
+        $this->rule->id,
+        $this->instant->subMinute(),
+        $this->instant->addMinute(),
+        str_repeat('b', 32),
+        $name,
+        $this->descriptorEvidence
+    );
+    expect(fn () => $service->authorize($this->run->id, $this->device->id, $name))->toThrow(DomainException::class);
 });
 
 test('F02 authenticated publication bridge binds the signed final descriptor before worker acceptance', function () {
