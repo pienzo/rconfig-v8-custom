@@ -14,6 +14,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+import controller
+from publish import Refused
 
 SCRIPT = Path(__file__).with_name("publish.py").resolve()
 ISSUER = Path(__file__).with_name("issue_grant.py").resolve()
@@ -200,6 +204,112 @@ class PublisherTest(unittest.TestCase):
         self.assertFalse((self.grants / "11.json").exists())
         self.upload(grant)
         self.verify(self.call(grant), grant)
+
+    def test_operator_controller_private_grant_and_admission(self):
+        # Numeric IDs in other tests do not require passwd entries. This
+        # operational contract deliberately requires dedicated local accounts.
+        for uid, name in [(UPLOADER, "f02-controller-upload"), (PUBLISHER, "f02-controller-publisher")]:
+            subprocess.run(["/usr/sbin/groupadd", "-g", str(uid), name],
+                           check=True, capture_output=True, timeout=5)
+            subprocess.run(["/usr/sbin/useradd", "-M", "-u", str(uid), "-g", str(uid),
+                            "-s", "/usr/sbin/nologin", name],
+                           check=True, capture_output=True, timeout=5)
+        mapping = json.loads(self.mapping.read_bytes())
+        mapping["devices"][0]["reader_gid"] = 33
+        self.write(self.mapping, json.dumps(mapping).encode(), 0, 0, 0o600)
+        delivery = self.make_dir("quarantine/123/grants", 0, UPLOADER, 0o750)
+        os.chown(self.published, PUBLISHER, 33)
+        os.chown(self.final, PUBLISHER, 33)
+        scope = {"version": 1, "run": 20, "rule": 456, "device": DEVICE,
+                 "start": self.now - 10, "deadline": self.now + 120,
+                 "filename": "controller.cfg", "max_bytes": 4096}
+        proofs = []
+
+        def reader(operation, data):
+            if operation == "authorize-grant":
+                self.assertEqual(json.loads(data), [1, 20, DEVICE, "controller.cfg"])
+                return json.dumps(scope).encode() + b"\n"
+            self.assertEqual(operation, "admit-publication")
+            fields = json.loads(base64.b64decode(data.split(b".")[0], validate=True))
+            self.assertEqual(fields[1:4], [20, 456, DEVICE])
+            self.assertEqual(fields[8], hashlib.sha256(DATA).hexdigest())
+            self.assertEqual(fields[11], (self.final / scope["filename"]).stat().st_ino)
+            proofs.append(data)
+            return b"F02 publication admission recorded (not backup SUCCESS).\n"
+
+        # No grant file if the reader authorizes a different scope.
+        def foreign(operation, data):
+            return json.dumps(dict(scope, device=DEVICE + 1)).encode() + b"\n"
+
+        with self.assertRaises(Refused):
+            controller.authorized_grant(str(self.root), foreign, 20, DEVICE, scope["filename"])
+        self.assertFalse(list(self.grants.iterdir()))
+        self.assertFalse(list(delivery.iterdir()))
+        controller.authorized_grant(str(self.root), reader, 20, DEVICE, scope["filename"])
+        delivered = delivery / "20.json"
+        grant = json.loads((self.grants / "20.json").read_bytes())
+        response = json.loads(delivered.read_bytes())
+        self.assertEqual(response["nonce"], grant["nonce"])
+        self.assertEqual(set(response), {"version", "run", "device", "start", "deadline",
+                                         "filename", "nonce", "max_bytes"})
+        inode = delivered.stat().st_ino
+        controller.authorized_grant(str(self.root), reader, 20, DEVICE, scope["filename"])
+        self.assertEqual(delivered.stat().st_ino, inode)
+        self.assertEqual(delivered.stat().st_uid, 0)
+        self.assertEqual(delivered.stat().st_gid, UPLOADER)
+        self.assertEqual(stat.S_IMODE(delivered.stat().st_mode), 0o440)
+        for uid, gid, flag, expected in [(UPLOADER, UPLOADER, "-r", 0),
+                                         (UPLOADER, UPLOADER, "-w", 1),
+                                         (READER, 33, "-r", 1)]:
+            self.assertEqual(subprocess.run(["/usr/bin/test", flag, str(delivered)],
+                                            user=uid, group=gid, extra_groups=[],
+                                            timeout=5).returncode, expected)
+        with self.assertRaises(Refused):
+            controller.publish_and_admit(str(self.root), reader, 20)
+        self.assertEqual(proofs, [])
+        self.upload(grant)
+        controller.publish_and_admit(str(self.root), reader, 20)
+        controller.publish_and_admit(str(self.root), reader, 20)
+        self.assertEqual(len(proofs), 2)
+        self.assertEqual(proofs[0], proofs[1])
+        self.assertEqual((self.final / scope["filename"]).stat().st_gid, 33)
+
+    def test_controller_reader_pins_container_and_private_pipe(self):
+        container_id = "a" * 64
+        image_id = "sha256:" + "b" * 64
+        target = "/external-backups"
+        reader = controller.DockerReader(str(self.root), {
+            "version": 1, "container_id": container_id, "image_id": image_id,
+            "intake_destination": target,
+        })
+        metadata = f"{container_id} {image_id} true false true\n".encode()
+        mount = {"Type": "bind", "Source": str(self.published),
+                 "Destination": target, "RW": False}
+        private = b"private-test-input\n"
+        with patch.object(controller, "command", side_effect=[
+            metadata, json.dumps([dict(mount, RW=True)]).encode(),
+        ]) as call:
+            with self.assertRaises(Refused):
+                reader("admit-publication", private)
+            self.assertEqual(call.call_count, 2)
+        with patch.object(controller, "command", side_effect=[
+            metadata.replace(image_id.encode(), b"sha256:" + b"c" * 64),
+        ]) as call:
+            with self.assertRaises(Refused):
+                reader("admit-publication", private)
+            self.assertEqual(call.call_count, 1)
+        with patch.object(controller, "command", side_effect=[
+            metadata, json.dumps([mount]).encode(), b"synthetic-response\n",
+        ]) as call:
+            self.assertEqual(reader("admit-publication", private), b"synthetic-response\n")
+            args = call.call_args.args
+            self.assertEqual(args[0], controller.DOCKER + [
+                "exec", "-i", "--user", "1000:33", "--workdir", "/var/www/html/rconfig",
+                container_id, "php", "artisan", "rconfig:f02-admit-publication"])
+            self.assertEqual(args[1], private)
+            self.assertNotIn(private.decode(), args[0])
+        with self.assertRaises(Refused):
+            reader("unapproved-command", private)
 
     def test_delivery_refusal_recovery_and_same_content(self):
         first = self.grant(1, "first.cfg")

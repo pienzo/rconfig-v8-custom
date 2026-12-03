@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Operator-only local managed F02 controller; no listener or automatic install.
+
+Install reviewed root-owned code outside writable checkouts. Never grant this
+command, the Docker socket or the publisher identity to a sender.
+"""
+import contextlib
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+
+from issue_grant import issue, load_bindings, validate_scope
+from publish import (MAX_RECORD, Refused, basename, bounded_read, decode,
+                     directory, exists, own_fd, rename_exclusive, require,
+                     root_fd, valid_grant, window, write_all)
+
+ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
+DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+APP_DIR = "/var/www/html/rconfig"
+APP_USER = "1000:33"
+
+
+def command(args, data=None, timeout=30, **kwargs):
+    result = subprocess.run(args, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=timeout, env=ENV, cwd="/", **kwargs)
+    require(result.returncode == 0 and len(result.stdout) <= MAX_RECORD + 1)
+    return result.stdout
+
+
+def json_line(raw):
+    require(0 < len(raw) <= MAX_RECORD + 1 and raw.endswith(b"\n") and raw.count(b"\n") == 1)
+    return decode(raw[:-1])
+
+
+def positive(value):
+    require(type(value) is str and re.fullmatch(r"[1-9][0-9]{0,18}", value))
+    number = int(value)
+    require(number <= 9223372036854775807)
+    return number
+
+
+class DockerReader:
+    def __init__(self, path, config):
+        require(set(config) == {"version", "container_id", "image_id", "intake_destination"}
+                and type(config["version"]) is int and config["version"] == 1)
+        require(type(config["container_id"]) is str and re.fullmatch(r"[a-f0-9]{64}", config["container_id"]))
+        require(type(config["image_id"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", config["image_id"]))
+        target = config["intake_destination"]
+        require(type(target) is str and target.startswith("/") and target != "/"
+                and os.path.normpath(target) == target)
+        self.container = config["container_id"]
+        self.image = config["image_id"]
+        self.target = target
+        self.source = path + "/published"
+
+    def __call__(self, operation, data):
+        require(operation in ("authorize-grant", "admit-publication"))
+        # Only selected metadata, not full inspect output (which may contain secrets).
+        metadata = command(DOCKER + ["inspect", "--type", "container", "--format",
+            '{{.Id}} {{.Image}} {{.State.Running}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}}',
+            self.container], timeout=10)
+        require(metadata.strip().decode("ascii") == f"{self.container} {self.image} true false true")
+        mounts = json.loads(command(DOCKER + ["inspect", "--type", "container", "--format",
+                                            "{{json .Mounts}}", self.container], timeout=10))
+        matching = [m for m in mounts if m.get("Destination") == self.target]
+        require(len(matching) == 1 and matching[0].get("Type") == "bind"
+                and matching[0].get("Source") == self.source and matching[0].get("RW") is False)
+        require(not any(m.get("Destination") in ("/var/run/docker.sock", "/run/docker.sock")
+                        for m in mounts))
+        # Never pass proof, nonce, database credentials or sender text in argv.
+        return command(DOCKER + ["exec", "-i", "--user", APP_USER, "--workdir", APP_DIR,
+                                self.container, "php", "artisan", "rconfig:f02-" + operation],
+                       data, timeout=35)
+
+
+def identities(config, devices):
+    publisher = config["publisher_uid"]
+    publisher_gid = config["publisher_gid"]
+    require(publisher != 1000 and publisher_gid != 33
+            and pwd.getpwuid(publisher).pw_gid == publisher_gid)
+    groups = {}
+    reader_groups = {entry["reader_gid"] for entry in devices.values()}
+    require(publisher_gid not in reader_groups and reader_groups == {33})
+    for device, entry in devices.items():
+        uid = entry["uploader_uid"]
+        account = pwd.getpwuid(uid)
+        gid = account.pw_gid
+        # Dedicated uploader primary group. No sharing with any reader or
+        # publisher; no supplementary memberships that cross this boundary.
+        require(uid != 1000 and gid > 0 and gid not in reader_groups
+                and gid != publisher_gid and gid not in groups.values()
+                and set(os.getgrouplist(account.pw_name, gid)) == {gid}
+                and set(grp.getgrgid(gid).gr_mem) <= {account.pw_name}
+                and all(other.pw_uid == uid or other.pw_gid != gid for other in pwd.getpwall()))
+        groups[device] = gid
+    return groups
+
+
+def private_delivery(path, response, group):
+    raw = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(len(raw) <= MAX_RECORD)
+    name = str(response["run"]) + ".json"
+    pending = ".deliver-" + str(response["run"])
+    with contextlib.ExitStack() as stack:
+        root = root_fd(stack, path)
+        quarantine = directory(stack, root, "quarantine", owner=0)
+        jail = directory(stack, quarantine, str(response["device"]), owner=0)
+        delivery = directory(stack, jail, "grants", owner=0)
+        st = os.fstat(delivery)
+        require(st.st_gid == group and stat.S_IMODE(st.st_mode) == 0o750)
+        require(not exists(delivery, pending))
+        if exists(delivery, name):
+            require(bounded_read(delivery, name, MAX_RECORD, 0, 0o440) == raw)
+            require(os.stat(name, dir_fd=delivery, follow_symlinks=False).st_gid == group)
+        else:
+            window(response)
+            with contextlib.ExitStack() as temp:
+                fd = own_fd(temp, os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                                         | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=delivery))
+                write_all(fd, raw)
+                os.fchown(fd, 0, group)
+                os.fchmod(fd, 0o440)
+                os.fsync(fd)
+            os.fsync(delivery)
+            window(response)
+            rename_exclusive(delivery, pending, delivery, name)
+        os.fsync(delivery)
+        window(response)
+
+
+def authorized_grant(path, reader, run, device, filename):
+    require(os.geteuid() == 0 and type(run) is int and run > 0
+            and type(device) is int and device > 0 and basename(filename))
+    with contextlib.ExitStack() as stack:
+        root = root_fd(stack, path)
+        grants = directory(stack, root, "grants", owner=0)
+        config, devices = load_bindings(root, grants)
+        groups = identities(config, devices)
+        selected = devices.get(device)
+        require(selected is not None)
+        # Preflight the sender-visible protected directory before creating a grant.
+        quarantine = directory(stack, root, "quarantine", owner=0)
+        jail = directory(stack, quarantine, str(device), owner=0)
+        delivery = directory(stack, jail, "grants", owner=0)
+        st = os.fstat(delivery)
+        require(st.st_gid == groups[device] and stat.S_IMODE(st.st_mode) == 0o750)
+        request = json.dumps([1, run, device, filename], ensure_ascii=False).encode("utf-8") + b"\n"
+        scope = json_line(reader("authorize-grant", request))
+        validate_scope(scope)
+        require(scope["run"] == run and scope["device"] == device and scope["filename"] == filename)
+        response = issue(path, selected["uploader_uid"], scope)
+        private_delivery(path, response, groups[device])
+
+
+def publish_and_admit(path, reader, run):
+    require(os.geteuid() == 0 and type(run) is int and run > 0)
+    with contextlib.ExitStack() as stack:
+        root = root_fd(stack, path)
+        grants = directory(stack, root, "grants", owner=0)
+        config, devices = load_bindings(root, grants)
+        groups = identities(config, devices)
+        grant = decode(bounded_read(grants, str(run) + ".json", MAX_RECORD, 0, 0o440))
+        valid_grant(grant, run)
+        selected = devices.get(grant["device"])
+        require(selected is not None and selected["uploader_uid"] == grant["uploader_uid"]
+                and selected["reader_gid"] == grant["reader_gid"])
+        window(grant)
+        proof = command(["/usr/bin/python3", "-E", "-s", "-B",
+                         str(Path(__file__).with_name("publish.py").resolve()), path, str(run)],
+                        timeout=120, user=config["publisher_uid"], group=config["publisher_gid"],
+                        extra_groups=[groups[grant["device"]], grant["reader_gid"]])
+        require(re.fullmatch(rb"[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+\n", proof))
+        window(grant)
+        response = reader("admit-publication", proof)
+        require(response.strip() == b"F02 publication admission recorded (not backup SUCCESS).")
+
+
+def protected_install():
+    # A trusted installation is a precondition to importing any Python code
+    # as root. These checks also reject accidental invocation from a checkout.
+    for name in ("controller.py", "issue_grant.py", "publish.py"):
+        file = Path(__file__).absolute().with_name(name)
+        require(file.resolve(strict=True) == file)
+        st = file.stat()
+        require(st.st_uid == 0 and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o022)
+        for parent in file.parents:
+            st = parent.stat()
+            require(st.st_uid == 0 and stat.S_ISDIR(st.st_mode) and not st.st_mode & 0o022)
+
+
+def main():
+    try:
+        require(os.geteuid() == 0 and len(sys.argv) in (4, 6))
+        protected_install()
+        os.umask(0o077)
+        path, operation = sys.argv[1:3]
+        run = positive(sys.argv[3])
+        with contextlib.ExitStack() as stack:
+            root = root_fd(stack, path)
+            config = decode(bounded_read(root, "controller.json", MAX_RECORD, 0, 0o600))
+        reader = DockerReader(path, config)
+        if operation == "grant" and len(sys.argv) == 6:
+            authorized_grant(path, reader, run, positive(sys.argv[4]), sys.argv[5])
+            print("F02 grant delivered to protected sender directory.")
+        elif operation == "publish" and len(sys.argv) == 4:
+            publish_and_admit(path, reader, run)
+            print("F02 publication admitted (not backup SUCCESS).")
+        else:
+            raise Refused()
+        return 0
+    except (OSError, ValueError, UnicodeError, RecursionError, Refused, KeyError,
+            TypeError, AttributeError, subprocess.SubprocessError):
+        print("F02 controller refused.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
