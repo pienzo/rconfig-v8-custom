@@ -29,14 +29,15 @@ def validate_scope(scope):
             and scope["max_bytes"] <= MAX_FILE and basename(scope["filename"]))
 
 
-def load_bindings(root, grants):
+def load_bindings(root, grants=None):
     config = decode(bounded_read(root, "device-bindings.json", 131072, 0, 0o600))
     require(set(config) == {"version", "publisher_uid", "publisher_gid", "devices"}
             and type(config["version"]) is int and config["version"] == 1)
     for k in ("publisher_uid", "publisher_gid"):
         require(type(config[k]) is int and 0 < config[k] <= 4294967294)
-    require(os.fstat(grants).st_gid == config["publisher_gid"]
-            and stat.S_IMODE(os.fstat(grants).st_mode) == 0o750)
+    if grants is not None:
+        require(os.fstat(grants).st_gid == config["publisher_gid"]
+                and stat.S_IMODE(os.fstat(grants).st_mode) == 0o750)
     require(type(config["devices"]) is list and 0 < len(config["devices"]) <= 1000)
     devices = {}
     uids = set()
