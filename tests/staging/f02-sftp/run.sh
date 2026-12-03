@@ -59,13 +59,19 @@ if test "${F02_SFTP_EXPORT:-}" = 1; then
     test -z "$(ls -A "$published")"
 fi
 if test "$managed" = 1; then
-    test "$live" = 1 && test "$multi" = 0 && test "$manifest" = 0 && test "$abort" = 0
+    test "$live" = 1
+    test "$multi" = 0
+    test "$manifest" = 0
+    test "$abort" = 0
+    test "$export_multi" = 0
     test "${F02_SFTP_EXPORT:-0}" = 0
     device="${F02_SFTP_DEVICE:?}"
     reader_gid="${F02_SFTP_READER_GID:?}"
     case "$device" in ''|*[!0-9]*|0*) exit 2 ;; esac
     case "$reader_gid" in ''|*[!0-9]*|0*) exit 2 ;; esac
-    test "$reader_gid" -ge 1000 && test "$reader_gid" -ne 2001 && test "$reader_gid" -ne 2005
+    test "$reader_gid" -ge 1000
+    test "$reader_gid" -ne 2001
+    test "$reader_gid" -ne 2005
     published=/managed/published
     jail=/managed/quarantine/$device
     test -d "$published" && test ! -L "$published"
@@ -80,6 +86,10 @@ if test "$live" = 1; then upload_shell=/bin/sh; fi
 useradd -M -u 2001 -g 2001 -d /incoming -s "$upload_shell" -p '*' f02upload
 groupadd -g "$reader_gid" f02read
 useradd -M -u 2002 -g "$reader_gid" -d /nonexistent -s /usr/sbin/nologin f02read
+if test "$managed" = 1; then
+    groupadd -g 2005 f02publisher
+    useradd -M -u 2005 -g 2005 -d /nonexistent -s /usr/sbin/nologin f02publisher
+fi
 install -d -o root -g root -m 0755 /sandbox "$jail"
 install -d -o f02upload -g f02upload -m 0700 "$jail/incoming"
 install -d -o root -g f02read -m 0750 "$published" "$published/$device"
