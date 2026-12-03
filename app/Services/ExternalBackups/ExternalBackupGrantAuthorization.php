@@ -36,7 +36,11 @@ final class ExternalBackupGrantAuthorization
         $run = ExternalBackupCheckRun::query()->where('device_id', $deviceId)
             ->where('status', 'pending')->where('scheduled_at_utc', '<=', $now)
             ->where('deadline_at_utc', '>', $now)
-            ->orderBy('scheduled_at_utc')->orderBy('id')->with('rule.task')->first();
+            // An already admitted delivery takes priority, even if catch-up
+            // has since recovered an earlier UTC slot. Otherwise use reservation
+            // order so later recovered slots do not displace an issued grant.
+            ->orderByRaw('CASE WHEN EXISTS (SELECT 1 FROM external_backup_delivery_admissions WHERE external_backup_delivery_admissions.check_run_id = external_backup_check_runs.id) THEN 0 ELSE 1 END')
+            ->orderBy('id')->with('rule.task')->first();
 
         if ($run === null) {
             return ['run' => null];

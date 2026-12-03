@@ -164,3 +164,8 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Offline managed SFTP provisioning candidate (#375)
 
 #382 accepted 7/7, merged `1112feccbca807f79cee6bfe53f1b64fe07f29eb`. Debian 12 offline fresh-layout provisioner validates existing approved identities and keys, builds protected per-device jails and exclusive session-lock wrapper, separate private grant/read-only and incoming/writable areas, protected published/claims/grants, explicit dedicated sshd config with non-wildcard listen address and public-key-only authentication. Actual chroot subsystem preflight and sshd -t; no service start or account/key creation, no firewall changes, no overwrites or automatic orphan cleanup. Existing isolated CI suite exercises two actual SFTP senders with grant retrieval and isolation. Actual host/network approval, runtime maintenance, scheduler lifecycle and staging/security remain mandatory; exact-head CI required.
+
+
+### Bounded managed scheduler reconciliation candidate (#375)
+
+#383 accepted 7/7, merged `c4bf950282a3e154852dbe30be3aa9a47233f0ad`. Root-only per-device tick with approved rule/unique run-ID filename policy, protected provisioning marker and nonblocking lock. Fixed read-only Artisan discovery prioritizes admitted pending and then reservation ID order; actual authorization, immutable grant, signed publication and admission remain independent. No new slot/TTL/reissue, no timer installation, no change to default flags or VM. Actual hosted CLI before/after admission/receipt and existing real provisioned SFTP fixture extend coverage; exact-head CI required. Actual sender backup generation/grant protocol, approved timer, retention and installed staging/security remain required.

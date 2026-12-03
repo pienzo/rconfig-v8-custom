@@ -372,23 +372,47 @@ class PublisherTest(unittest.TestCase):
         now = int(time.time())
         scope = {"version": 1, "run": 30, "rule": 456, "device": 123,
                  "start": now - 1, "deadline": now + 180,
-                 "filename": "provisioned.cfg", "max_bytes": 4096}
+                 "filename": "provisioned-30.cfg", "max_bytes": 4096}
 
         admissions = []
+        active_selection = {"run": 30, "rule": 456, "device": 123, "admitted": False}
+        policy = {"version": 1, "devices": [{"device": 123, "rule": 456, "filename": "provisioned-{run}.cfg"}]}
+        self.write(root / "automation.json", json.dumps(policy).encode(), 0, 0, 0o600)
 
         def reader(operation, data):
+            if operation == "next-managed-delivery":
+                self.assertEqual(json.loads(data), [1, 123, 456])
+                return json.dumps(active_selection).encode() + b"\n"
             if operation == "authorize-grant":
-                self.assertEqual(json.loads(data), [1, 30, 123, "provisioned.cfg"])
+                self.assertEqual(json.loads(data), [1, 30, 123, "provisioned-30.cfg"])
                 return json.dumps(scope).encode() + b"\n"
             self.assertEqual(operation, "admit-publication")
             fields = json.loads(base64.b64decode(data.split(b".")[0], validate=True))
             self.assertEqual(fields[1:4], [30, 456, 123])
             self.assertEqual(fields[8], hashlib.sha256(DATA).hexdigest())
-            self.assertEqual(fields[11], (root / "published/123/provisioned.cfg").stat().st_ino)
+            self.assertEqual(fields[11], (root / "published/123/provisioned-30.cfg").stat().st_ino)
             admissions.append(data)
             return b"F02 publication admission recorded (not backup SUCCESS).\n"
 
-        controller.authorized_grant(str(root), reader, 30, 123, scope["filename"])
+        # A normal initial tick creates the grant, then refuses publication
+        # until the sender actually uploads a matching completion manifest.
+        with self.assertRaises(Refused):
+            controller.tick(str(root), reader, 124)  # not enrolled
+        with self.assertRaises(Refused):
+            controller.tick(str(root), reader, 123)
+        grant_inode = (root / "grants/30.json").stat().st_ino
+        with self.assertRaises(Refused):
+            controller.tick(str(root), reader, 123)
+        self.assertEqual((root / "grants/30.json").stat().st_ino, grant_inode)
+        self.assertEqual(admissions, [])
+        self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
+        fd = os.open(a_jail, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                controller.tick(str(root), reader, 123)
+        finally:
+            os.close(fd)
         delivered = a_jail / "grants/30.json"
         original_grant = delivered.read_bytes()
         known = self.root / "provision-known-hosts"
@@ -463,13 +487,19 @@ class PublisherTest(unittest.TestCase):
                 "size": len(DATA), "sha256": hashlib.sha256(DATA).hexdigest()}).encode())
             batch = (f"put {source} /incoming/backup.part\n"
                      "chmod 640 /incoming/backup.part\n"
-                     "rename /incoming/backup.part /incoming/provisioned.cfg\n"
+                     "rename /incoming/backup.part /incoming/provisioned-30.cfg\n"
                      f"put {manifest} /incoming/backup.ready.json\n"
                      "chmod 640 /incoming/backup.ready.json\n").encode()
             self.assertEqual(sftp(123, principals[0][2], batch).returncode, 0)
-            controller.publish_and_admit(str(root), reader, 30)
+            self.assertEqual(controller.tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
             self.assertEqual(len(admissions), 1)
-            final = root / "published/123/provisioned.cfg"
+            active_selection['admitted'] = True
+            self.assertEqual(controller.tick(str(root), reader, 123), "awaiting receipt")
+            self.assertEqual(len(admissions), 1)
+            active_selection.clear()
+            active_selection['run'] = None
+            self.assertEqual(controller.tick(str(root), reader, 123), "idle")
+            final = root / "published/123/provisioned-30.cfg"
             self.assertEqual(final.read_bytes(), DATA)
             self.assertEqual(final.stat().st_uid, publisher)
             self.assertEqual(stat.S_IMODE(final.stat().st_mode), 0o440)

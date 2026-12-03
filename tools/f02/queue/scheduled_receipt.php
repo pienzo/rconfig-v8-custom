@@ -196,6 +196,16 @@ try {
         }
         config()->set('external-backups.publisher_public_key', $public[1]);
         $managedEnvironment = ['RCONFIG_F02_PUBLISHER_PUBLIC_KEY' => $public[1]];
+        $nextManaged = static function () use ($root, $run, $managedEnvironment): array {
+            $process = new Process([PHP_BINARY, 'artisan', 'rconfig:f02-next-managed-delivery'], $root, $managedEnvironment,
+                json_encode([1, (int) $run->device_id, (int) $run->rule_id], JSON_THROW_ON_ERROR) . "\n", 15);
+            $process->run();
+            scheduledReceiptCheck($process->isSuccessful() && strlen($process->getOutput()) <= 4097, 'actual Artisan managed discovery');
+
+            return json_decode($process->getOutput(), true, 4, JSON_THROW_ON_ERROR);
+        };
+        $selection = ['run' => (int) $run->id, 'rule' => (int) $run->rule_id, 'device' => (int) $run->device_id, 'admitted' => false];
+        scheduledReceiptCheck($nextManaged() === $selection, 'real scheduled occurrence discovery');
         $authorize = static function (int $device) use ($root, $run, $managedEnvironment): Process {
             $process = new Process([PHP_BINARY, 'artisan', 'rconfig:f02-authorize-grant'], $root, $managedEnvironment,
                 json_encode([1, $run->id, $device, 'backup.cfg'], JSON_THROW_ON_ERROR) . "\n", 15);
@@ -228,6 +238,8 @@ try {
         scheduledReceiptCheck($admit($managedProof)->isSuccessful() && $admit($managedProof)->isSuccessful(), 'actual Artisan admission and retry');
         scheduledReceiptCheck(DB::table('external_backup_delivery_admissions')->where('check_run_id', $run->id)->count() === 1
             && $run->fresh()->status === 'pending' && ! $run->receipt()->exists(), 'one admission before worker SUCCESS');
+        $selection['admitted'] = true;
+        scheduledReceiptCheck($nextManaged() === $selection, 'admitted occurrence still blocks further publication');
         echo "F02_MANAGED_SFTP_GRANT_ADMISSION_OK (SYNTHETIC_ONLY)\n";
     }
 
@@ -484,6 +496,8 @@ try {
             && hash_equals($expectedTokens[1], (string) $admittedRun->receipt->verified_file_token), 'same signed and verified physical descriptor');
         scheduledReceiptCheck($managedProof !== null && $admit($managedProof)->isSuccessful()
             && $verify() === $receiptIds, 'terminal signed proof replay unchanged');
+        scheduledReceiptCheck($nextManaged() === ['run' => null], 'terminal receipt releases managed selection');
+        echo "F02_MANAGED_SCHEDULER_DISCOVERY_OK (SYNTHETIC_ONLY)\n";
         echo "F02_MANAGED_SFTP_HORIZON_EXACT_RECEIPT_OK (SYNTHETIC_ONLY)\n";
     }
     if ($mixed) {
