@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/staging/f02-sftp/**'
       - 'tools/f02/linux/f02_safe_digest.c'
+      - 'tools/f02/publisher/**'
       - '.github/workflows/f02-sftp-handoff.yml'
   workflow_dispatch:
 
@@ -30,6 +31,14 @@ jobs:
           sh -n "$context/run.sh"
           python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())' "$context/handoff.py"
           docker build -t rconfig-f02-sftp-ci "$context"
+      - name: Protected managed publisher and signed final descriptor
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          timeout 90 docker run --rm --init --network none --security-opt no-new-privileges \
+            --env F02_PUBLISHER_DISPOSABLE=1 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tools/f02/publisher,target=/publisher,readonly" \
+            --entrypoint python3 rconfig-f02-sftp-ci /publisher/test_publish.py
+
       - name: Real isolated SFTP and read-only handoff
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
