@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\ExternalBackupRule;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
+use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupOccurrenceClaimService;
 use App\Services\ExternalBackups\ExternalBackupRunStateService;
 use Carbon\CarbonImmutable;
@@ -38,7 +39,7 @@ final class ExternalBackupStartObservationJob implements ShouldQueue
         ExternalBackupDirectoryScanner $scanner,
         ExternalBackupRunStateService $runStates
     ): void {
-        if (! config('external-backups.runtime_enabled', false) || ! config('external-backups.queue_enabled', false)) {
+        if (! ExternalBackupInitialDispatch::enabled()) {
             return;
         }
 

@@ -6,6 +6,7 @@ use App\Models\ExternalBackupRule;
 use App\Models\Task;
 use App\Models\User;
 use App\Services\ExternalBackups\ExternalBackupOccurrenceClaimService;
+use App\Services\ExternalBackups\ExternalBackupRuleActivation;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Queue;
 
@@ -162,6 +163,36 @@ test('activation is admin only and requires explicit server approval', function 
     expect($rule->fresh()->enabled)->toBeFalse();
     expect((bool) $rule->task->fresh()->is_paused)->toBeTrue();
     Queue::assertNothingPushed();
+});
+
+test('operational F02 activation requires strict boolean trusted delivery and canonical public key', function () {
+    f02ApproveSyntheticActivation();
+    $service = app(ExternalBackupRuleActivation::class);
+    $previousEnvironment = app()->environment();
+    $previousConfig = config('app.env');
+    $previousTrusted = config('external-backups.trusted_delivery_required');
+    $previousKey = config('external-backups.publisher_public_key');
+    $keys = sodium_crypto_sign_keypair();
+    $public = 'base64:' . base64_encode(sodium_crypto_sign_publickey($keys));
+    try {
+        foreach ([['testing', 'production'], ['production', 'testing'], ['local', 'local'], ['staging', 'staging'], ['production', 'production']] as [$environment, $configured]) {
+            app()->instance('env', $environment);
+            config()->set('app.env', $configured);
+            foreach ([[false, $public], [null, $public], ['true', $public], [true, ''], [true, 'base64:bad'], [true, $public . "\n"]] as [$required, $key]) {
+                config()->set('external-backups.trusted_delivery_required', $required);
+                config()->set('external-backups.publisher_public_key', $key);
+                expect($service->available())->toBeFalse();
+            }
+            config()->set('external-backups.trusted_delivery_required', true);
+            config()->set('external-backups.publisher_public_key', $public);
+            expect($service->available())->toBeTrue();
+        }
+    } finally {
+        app()->instance('env', $previousEnvironment);
+        config()->set('app.env', $previousConfig);
+        config()->set('external-backups.trusted_delivery_required', $previousTrusted);
+        config()->set('external-backups.publisher_public_key', $previousKey);
+    }
 });
 
 test('administrator activates and pauses atomically without dispatching checks', function () {

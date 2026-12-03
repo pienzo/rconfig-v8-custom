@@ -26,7 +26,8 @@ final class ExternalBackupDeliveryAdmission
     public function register(int $runId, int $deviceId, int $ruleId, CarbonImmutable $scheduled, CarbonImmutable $deadline, string $nonce, string $filename, array $descriptorEvidence): void
     {
         if (config('external-backups.trusted_delivery_required', false) !== true
-            || config('external-backups.finalization_approved', false) !== true) {
+            || config('external-backups.finalization_approved', false) !== true
+            || ! ExternalBackupOperationalPolicy::runtimeAllowed()) {
             throw new DomainException('F02 trusted delivery admission is not approved.');
         }
         if ($runId < 1 || $deviceId < 1 || $ruleId < 1
@@ -103,10 +104,13 @@ final class ExternalBackupDeliveryAdmission
             throw new DomainException('Invalid F02 trusted delivery policy.');
         }
 
+        if (! ExternalBackupOperationalPolicy::testing() && ! ExternalBackupOperationalPolicy::runtimeAllowed()) {
+            throw new DomainException('F02 operational trusted delivery is not configured.');
+        }
+
         $admission = DB::table('external_backup_delivery_admissions')->where('check_run_id', $run->id)->first();
-        if ($admission === null && $required === false) {
-            // Historical gated/synthetic compatibility. Not approval to
-            // operate strict Verified Receipt without trusted publication.
+        if ($admission === null && $required === false && ExternalBackupOperationalPolicy::testing()) {
+            // Historical isolated-test compatibility only.
             return;
         }
 

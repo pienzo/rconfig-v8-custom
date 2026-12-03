@@ -15,7 +15,8 @@ final class ExternalBackupRuleActivation
             || config('external-backups.finalization_approved', false) !== true
             || config('external-backups.runtime_enabled', false) !== true
             || config('external-backups.queue_enabled', false) !== true
-            || config('external-backups.receipt_acceptance_enabled', false) !== true) {
+            || config('external-backups.receipt_acceptance_enabled', false) !== true
+            || ! ExternalBackupOperationalPolicy::activationAllowed()) {
             return false;
         }
 

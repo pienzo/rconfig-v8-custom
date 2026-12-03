@@ -21,7 +21,7 @@ final class ExternalBackupScheduledDispatch
 
     public function reserveAndDispatch(int $ruleId, CarbonImmutable $scheduled): void
     {
-        if (! config('external-backups.runtime_enabled', false) || ! config('external-backups.queue_enabled', false)) {
+        if (! ExternalBackupInitialDispatch::enabled()) {
             return;
         }
 
