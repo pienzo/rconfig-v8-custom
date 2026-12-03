@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import controller
+import provision
 from publish import Refused
 
 SCRIPT = Path(__file__).with_name("publish.py").resolve()
@@ -311,6 +312,174 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaises(Refused):
             reader("unapproved-command", private)
 
+    def test_provisioned_jails_with_real_sftp_grants_and_session_lock(self):
+        # Fresh layout, separate actual Unix accounts; never a host listener.
+        root = self.make_dir("provisioned-fixture", 0, 0, 0o755)
+        publisher = 2102
+        principals = [(2101, 123, "f02-provision-a"), (2103, 124, "f02-provision-b")]
+        for uid, name, shell in [(publisher, "f02-provision-pub", "/usr/sbin/nologin")] + [
+            (uid, name, "/bin/sh") for uid, _, name in principals
+        ]:
+            subprocess.run(["/usr/sbin/groupadd", "-g", str(uid), name],
+                           check=True, capture_output=True, timeout=5)
+            subprocess.run(["/usr/sbin/useradd", "-M", "-u", str(uid), "-g", str(uid),
+                            "-d", "/incoming", "-s", shell, "-p", "*", name],
+                           check=True, capture_output=True, timeout=5)
+        mapping = {"version": 1, "publisher_uid": publisher, "publisher_gid": publisher,
+                   "devices": [{"device": device, "uploader_uid": uid, "reader_gid": 33}
+                               for uid, device, _ in principals]}
+        self.write(root / "device-bindings.json", json.dumps(mapping).encode(), 0, 0, 0o600)
+        self.write(root / "publisher.pem", self.key.read_bytes(), publisher, publisher, 0o600)
+        keys = root / "sender-keys"
+        keys.mkdir(mode=0o700)
+        host = root / "host_ed25519"
+        subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host)],
+                       check=True, capture_output=True, timeout=5)
+        host.chmod(0o600)
+        for _, device, _ in principals:
+            private = self.root / ("client-" + str(device))
+            subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(private)],
+                           check=True, capture_output=True, timeout=5)
+            public = private.with_suffix(".pub").read_bytes()
+            self.write(keys / (str(device) + ".pub"), b" ".join(public.split()[:2]) + b"\n", 0, 0, 0o600)
+        runtime = Path("/run/sshd")
+        runtime.mkdir(mode=0o755, exist_ok=True)
+        runtime.chmod(0o755)
+
+        # Unsafe wildcard listener and duplicated sender key refuse before writing.
+        with self.assertRaises(Refused):
+            provision.provision(str(root), "0.0.0.0", 2233)
+        second = keys / "124.pub"
+        original = second.read_bytes()
+        second.write_bytes((keys / "123.pub").read_bytes())
+        with self.assertRaises(Refused):
+            provision.provision(str(root), "127.0.0.1", 2233)
+        second.write_bytes(original)
+        self.assertFalse(any((root / name).exists() for name in provision.NEW_PATHS))
+        provision.provision(str(root), "127.0.0.1", 2233)
+        self.assertTrue((root / "provisioned-v1").is_file())
+        a_jail = root / "quarantine/123"
+        b_jail = root / "quarantine/124"
+        a_lock = a_jail / "session.lock"
+        b_lock = b_jail / "session.lock"
+        self.assertNotEqual(a_lock.stat().st_ino, b_lock.stat().st_ino)
+        self.assertEqual(a_lock.stat().st_uid, 0)
+        self.assertEqual(stat.S_IMODE(a_lock.stat().st_mode), 0o444)
+        self.assertEqual((a_jail / "session-lock.sh").read_bytes(), provision.WRAPPER)
+        with self.assertRaises(Refused):
+            provision.provision(str(root), "127.0.0.1", 2233)
+
+        now = int(time.time())
+        scope = {"version": 1, "run": 30, "rule": 456, "device": 123,
+                 "start": now - 1, "deadline": now + 180,
+                 "filename": "provisioned.cfg", "max_bytes": 4096}
+
+        admissions = []
+
+        def reader(operation, data):
+            if operation == "authorize-grant":
+                self.assertEqual(json.loads(data), [1, 30, 123, "provisioned.cfg"])
+                return json.dumps(scope).encode() + b"\n"
+            self.assertEqual(operation, "admit-publication")
+            fields = json.loads(base64.b64decode(data.split(b".")[0], validate=True))
+            self.assertEqual(fields[1:4], [30, 456, 123])
+            self.assertEqual(fields[8], hashlib.sha256(DATA).hexdigest())
+            self.assertEqual(fields[11], (root / "published/123/provisioned.cfg").stat().st_ino)
+            admissions.append(data)
+            return b"F02 publication admission recorded (not backup SUCCESS).\n"
+
+        controller.authorized_grant(str(root), reader, 30, 123, scope["filename"])
+        delivered = a_jail / "grants/30.json"
+        original_grant = delivered.read_bytes()
+        known = self.root / "provision-known-hosts"
+        known.write_bytes(b"[127.0.0.1]:2233 " + b" ".join(host.with_suffix(".pub").read_bytes().split()[:2]) + b"\n")
+
+        def client(device, name):
+            return ["/usr/bin/sftp", "-q", "-b", "-", "-P", "2233",
+                    "-i", str(self.root / ("client-" + str(device))),
+                    "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known),
+                    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=3",
+                    name + "@127.0.0.1"]
+
+        def sftp(device, name, data):
+            return subprocess.run(client(device, name), input=data, capture_output=True, timeout=10)
+
+        listener = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(root / "sshd.conf")],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        active = None
+        try:
+            for _ in range(10):
+                if sftp(123, principals[0][2], b"pwd\n").returncode == 0:
+                    break
+                self.assertIsNone(listener.poll())
+                time.sleep(0.2)
+            else:
+                self.fail("Provisioned listener did not become ready")
+            received = self.root / "received-grant"
+            self.assertEqual(sftp(123, principals[0][2],
+                                  f"get /grants/30.json {received}\n".encode()).returncode, 0)
+            self.assertEqual(received.read_bytes(), original_grant)
+            self.assertNotEqual(sftp(124, principals[1][2], b"get /grants/30.json /dev/null\n").returncode, 0)
+            self.assertNotEqual(sftp(123, principals[0][2],
+                                     f"put {received} /grants/30.json\n".encode()).returncode, 0)
+            self.assertEqual(delivered.read_bytes(), original_grant)
+
+            active = subprocess.Popen(client(123, principals[0][2]), stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            active.stdin.write(b"pwd\n")
+            active.stdin.flush()
+            with a_lock.open("rb") as lock:
+                for _ in range(50):
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                    except BlockingIOError:
+                        break
+                    self.assertIsNone(active.poll())
+                    time.sleep(0.1)
+                else:
+                    self.fail("Actual SFTP session did not acquire its protected lock")
+                # The second sender remains independently accessible.
+                self.assertEqual(sftp(124, principals[1][2], b"pwd\n").returncode, 0)
+                active.communicate(input=b"bye\n", timeout=10)
+                self.assertEqual(active.returncode, 0)
+                for _ in range(30):
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.1)
+                else:
+                    self.fail("SFTP session lock did not release")
+
+            response = json.loads(received.read_bytes())
+            source = self.root / "provision-source"
+            manifest = self.root / "provision-manifest"
+            source.write_bytes(DATA)
+            manifest.write_bytes(json.dumps({"version": 1, "device": 123,
+                "nonce": response["nonce"], "filename": response["filename"],
+                "size": len(DATA), "sha256": hashlib.sha256(DATA).hexdigest()}).encode())
+            batch = (f"put {source} /incoming/backup.part\n"
+                     "chmod 640 /incoming/backup.part\n"
+                     "rename /incoming/backup.part /incoming/provisioned.cfg\n"
+                     f"put {manifest} /incoming/backup.ready.json\n"
+                     "chmod 640 /incoming/backup.ready.json\n").encode()
+            self.assertEqual(sftp(123, principals[0][2], batch).returncode, 0)
+            controller.publish_and_admit(str(root), reader, 30)
+            self.assertEqual(len(admissions), 1)
+            final = root / "published/123/provisioned.cfg"
+            self.assertEqual(final.read_bytes(), DATA)
+            self.assertEqual(final.stat().st_uid, publisher)
+            self.assertEqual(stat.S_IMODE(final.stat().st_mode), 0o440)
+        finally:
+            if active is not None and active.poll() is None:
+                active.kill()
+                active.communicate(timeout=5)
+            listener.terminate()
+            listener.wait(timeout=5)
+
     def test_delivery_refusal_recovery_and_same_content(self):
         first = self.grant(1, "first.cfg")
         self.refuse(first)  # missing manifest
@@ -367,6 +536,7 @@ class PublisherTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if os.geteuid() != 0 or os.environ.get("F02_PUBLISHER_DISPOSABLE") != "1":
+    if (os.geteuid() != 0 or os.environ.get("F02_PUBLISHER_DISPOSABLE") != "1"
+            or not Path("/.dockerenv").is_file()):
         sys.exit("Disposable root fixture required")
     unittest.main(verbosity=2)
