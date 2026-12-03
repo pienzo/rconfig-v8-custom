@@ -6,6 +6,7 @@ Install reviewed root-owned code outside writable checkouts. Never grant this
 command, the Docker socket or the publisher identity to a sender.
 """
 import contextlib
+import fcntl
 import grp
 import json
 import os
@@ -62,7 +63,7 @@ class DockerReader:
         self.source = path + "/published"
 
     def __call__(self, operation, data):
-        require(operation in ("authorize-grant", "admit-publication"))
+        require(operation in ("authorize-grant", "admit-publication", "next-managed-delivery"))
         # Only selected metadata, not full inspect output (which may contain secrets).
         metadata = command(DOCKER + ["inspect", "--type", "container", "--format",
             '{{.Id}} {{.Image}} {{.State.Running}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}}',
@@ -136,7 +137,7 @@ def private_delivery(path, response, group):
         window(response)
 
 
-def authorized_grant(path, reader, run, device, filename):
+def authorized_grant(path, reader, run, device, filename, expected_rule=None):
     require(os.geteuid() == 0 and type(run) is int and run > 0
             and type(device) is int and device > 0 and basename(filename))
     with contextlib.ExitStack() as stack:
@@ -156,6 +157,7 @@ def authorized_grant(path, reader, run, device, filename):
         scope = json_line(reader("authorize-grant", request))
         validate_scope(scope)
         require(scope["run"] == run and scope["device"] == device and scope["filename"] == filename)
+        require(expected_rule is None or scope["rule"] == expected_rule)
         response = issue(path, selected["uploader_uid"], scope)
         private_delivery(path, response, groups[device])
 
@@ -181,6 +183,77 @@ def publish_and_admit(path, reader, run):
         window(grant)
         response = reader("admit-publication", proof)
         require(response.strip() == b"F02 publication admission recorded (not backup SUCCESS).")
+
+
+def automation_policy(root, device):
+    policy = decode(bounded_read(root, "automation.json", 131072, 0, 0o600))
+    require(set(policy) == {"version", "devices"} and type(policy["version"]) is int
+            and policy["version"] == 1 and type(policy["devices"]) is list
+            and 0 < len(policy["devices"]) <= 1000)
+    entries = {}
+    rules = set()
+    for entry in policy["devices"]:
+        require(type(entry) is dict and set(entry) == {"device", "rule", "filename"})
+        for key in ("device", "rule"):
+            require(type(entry[key]) is int and 0 < entry[key] <= 4294967294)
+        template = entry["filename"]
+        require(type(template) is str and template.count("{run}") == 1
+                and re.fullmatch(r"[A-Za-z0-9._-]*\{run\}[A-Za-z0-9._-]*", template)
+                and basename(template.replace("{run}", "9223372036854775807")))
+        require(entry["device"] not in entries and entry["rule"] not in rules)
+        entries[entry["device"]] = entry
+        rules.add(entry["rule"])
+    require(device in entries)
+    return entries[device]
+
+
+def next_delivery(reader, device, rule):
+    request = json.dumps([1, device, rule], separators=(",", ":")).encode() + b"\n"
+    candidate = json_line(reader("next-managed-delivery", request))
+    if candidate == {"run": None}:
+        return None
+    require(set(candidate) == {"run", "rule", "device", "admitted"}
+            and type(candidate["run"]) is int and 0 < candidate["run"] <= 9223372036854775807
+            and type(candidate["rule"]) is int and candidate["rule"] == rule
+            and type(candidate["device"]) is int and candidate["device"] == device
+            and type(candidate["admitted"]) is bool)
+    return candidate
+
+
+def tick(path, reader, device):
+    """One bounded attempt for one enrolled sender. No new occurrence or TTL."""
+    require(os.geteuid() == 0 and type(device) is int and device > 0)
+    with contextlib.ExitStack() as stack:
+        root = root_fd(stack, path)
+        require(bounded_read(root, "provisioned-v1", MAX_RECORD, 0, 0o400)
+                == b"offline-layout-validated\n")
+        entry = automation_policy(root, device)
+        grants = directory(stack, root, "grants", owner=0)
+        config, devices = load_bindings(root, grants)
+        identities(config, devices)
+        require(device in devices)
+        quarantine = directory(stack, root, "quarantine", owner=0)
+        jail = directory(stack, quarantine, str(device), owner=0)
+        # Separate directory flock serializes concurrent ticks, not SFTP.
+        fcntl.flock(jail, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rule = entry["rule"]
+        candidate = next_delivery(reader, device, rule)
+        if candidate is None:
+            return "idle"
+        if candidate["admitted"]:
+            return "awaiting receipt"
+        run = candidate["run"]
+        filename = entry["filename"].replace("{run}", str(run))
+        authorized_grant(path, reader, run, device, filename, expected_rule=rule)
+        # Re-read before publication; an admission or newly recovered older
+        # occurrence must not cause another publication in this tick.
+        current = next_delivery(reader, device, rule)
+        if current is None or current["run"] != run:
+            return "selection changed"
+        if current["admitted"]:
+            return "awaiting receipt"
+        publish_and_admit(path, reader, run)
+        return "admitted (not backup SUCCESS)"
 
 
 def protected_install():
@@ -210,6 +283,8 @@ def main():
         if operation == "grant" and len(sys.argv) == 6:
             authorized_grant(path, reader, run, positive(sys.argv[4]), sys.argv[5])
             print("F02 grant delivered to protected sender directory.")
+        elif operation == "tick" and len(sys.argv) == 4:
+            print("F02 managed tick: " + tick(path, reader, run) + ".")
         elif operation == "publish" and len(sys.argv) == 4:
             publish_and_admit(path, reader, run)
             print("F02 publication admitted (not backup SUCCESS).")
