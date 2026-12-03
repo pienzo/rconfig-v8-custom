@@ -8,6 +8,8 @@ test "$(id -u)" = 0
 test ! -e /sandbox
 umask 077
 live="${F02_SFTP_LIVE_LOCK:-0}"
+managed="${F02_SFTP_MANAGED:-0}"
+case "$managed" in 0|1) ;; *) exit 2 ;; esac
 multi="${F02_SFTP_MULTI_DEVICE:-0}"
 abort="${F02_SFTP_INTERRUPTED:-0}"
 manifest="${F02_SFTP_MANIFEST:-0}"
@@ -34,6 +36,7 @@ elif test "$live" = 1; then
     test "${F02_SFTP_EXPORT:-0}" = 0
 fi
 published=/sandbox/published
+jail=/sandbox/quarantine
 device=123
 device_b=124
 reader_gid=2002
@@ -55,6 +58,20 @@ if test "${F02_SFTP_EXPORT:-}" = 1; then
     test "$(stat -c '%u:%g:%a' "$published")" = "0:$reader_gid:750"
     test -z "$(ls -A "$published")"
 fi
+if test "$managed" = 1; then
+    test "$live" = 1 && test "$multi" = 0 && test "$manifest" = 0 && test "$abort" = 0
+    test "${F02_SFTP_EXPORT:-0}" = 0
+    device="${F02_SFTP_DEVICE:?}"
+    reader_gid="${F02_SFTP_READER_GID:?}"
+    case "$device" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    case "$reader_gid" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    test "$reader_gid" -ge 1000 && test "$reader_gid" -ne 2001 && test "$reader_gid" -ne 2005
+    published=/managed/published
+    jail=/managed/quarantine/$device
+    test -d "$published" && test ! -L "$published"
+    test "$(stat -c '%u:%g:%a' "$published")" = "0:$reader_gid:750"
+    test -z "$(ls -A "$published")"
+fi
 export F02_SFTP_PRIMARY_DEVICE="$device" F02_SFTP_DEVICE_B="$device_b"
 export F02_SFTP_PUBLISHED="$published" F02_SFTP_DEVICE="$device" F02_SFTP_READER_GID="$reader_gid"
 groupadd -g 2001 f02upload
@@ -63,11 +80,13 @@ if test "$live" = 1; then upload_shell=/bin/sh; fi
 useradd -M -u 2001 -g 2001 -d /incoming -s "$upload_shell" -p '*' f02upload
 groupadd -g "$reader_gid" f02read
 useradd -M -u 2002 -g "$reader_gid" -d /nonexistent -s /usr/sbin/nologin f02read
-install -d -o root -g root -m 0755 /sandbox /sandbox/quarantine
-install -d -o f02upload -g f02upload -m 0700 /sandbox/quarantine/incoming
+install -d -o root -g root -m 0755 /sandbox "$jail"
+install -d -o f02upload -g f02upload -m 0700 "$jail/incoming"
 install -d -o root -g f02read -m 0750 "$published" "$published/$device"
 # Same publication mount, but never inside the numeric reader directory.
-install -d -o root -g root -m 0700 "$published/.publisher-private-$device"
+if test "$managed" = 0; then
+    install -d -o root -g root -m 0700 "$published/.publisher-private-$device"
+fi
 install -d -o root -g root -m 0700 /sandbox/keys
 # AuthorizedKeysFile and its ancestors must be readable by sshd during the
 # unprivileged key lookup; only the PUBLIC client key goes in this directory.
@@ -99,10 +118,12 @@ PermitUserEnvironment no
 Subsystem sftp internal-sftp
 LogLevel ERROR
 CONF
+if test "$managed" = 1; then
+    sed -i "s@^ChrootDirectory .*@ChrootDirectory $jail@" /sandbox/sshd.conf
+fi
 if test "$live" = 1; then
     # Only in this isolated test: external SFTP server and minimal runtime
     # inside the root-controlled jail. No interactive shell is exposed.
-    jail=/sandbox/quarantine
     for binary in /bin/sh /usr/bin/flock /usr/lib/openssh/sftp-server; do
         install -D -o root -g root -m 0755 "$binary" "$jail$binary"
         deps="$(ldd "$binary")"
@@ -204,6 +225,11 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1
 done
 test "$ready" = 1
+if test "$managed" = 1; then
+    stage=managed-grant-and-publication
+    python3 /managed-fixture.py
+    exit 0
+fi
 stage=partial-upload
 printf '%s\n' 'SYNTHETIC-PARTIAL' > /sandbox/partial
 printf '%s\n' 'SYNTHETIC-F02-FINAL-CONTENT' > /sandbox/complete
