@@ -374,10 +374,19 @@ class PublisherTest(unittest.TestCase):
                  "start": now - 1, "deadline": now + 180,
                  "filename": "provisioned.cfg", "max_bytes": 4096}
 
+        admissions = []
+
         def reader(operation, data):
-            self.assertEqual(operation, "authorize-grant")
-            self.assertEqual(json.loads(data), [1, 30, 123, "provisioned.cfg"])
-            return json.dumps(scope).encode() + b"\n"
+            if operation == "authorize-grant":
+                self.assertEqual(json.loads(data), [1, 30, 123, "provisioned.cfg"])
+                return json.dumps(scope).encode() + b"\n"
+            self.assertEqual(operation, "admit-publication")
+            fields = json.loads(base64.b64decode(data.split(b".")[0], validate=True))
+            self.assertEqual(fields[1:4], [30, 456, 123])
+            self.assertEqual(fields[8], hashlib.sha256(DATA).hexdigest())
+            self.assertEqual(fields[11], (root / "published/123/provisioned.cfg").stat().st_ino)
+            admissions.append(data)
+            return b"F02 publication admission recorded (not backup SUCCESS).\n"
 
         controller.authorized_grant(str(root), reader, 30, 123, scope["filename"])
         delivered = a_jail / "grants/30.json"
@@ -444,6 +453,26 @@ class PublisherTest(unittest.TestCase):
                         time.sleep(0.1)
                 else:
                     self.fail("SFTP session lock did not release")
+
+            response = json.loads(received.read_bytes())
+            source = self.root / "provision-source"
+            manifest = self.root / "provision-manifest"
+            source.write_bytes(DATA)
+            manifest.write_bytes(json.dumps({"version": 1, "device": 123,
+                "nonce": response["nonce"], "filename": response["filename"],
+                "size": len(DATA), "sha256": hashlib.sha256(DATA).hexdigest()}).encode())
+            batch = (f"put {source} /incoming/backup.part\n"
+                     "chmod 640 /incoming/backup.part\n"
+                     "rename /incoming/backup.part /incoming/provisioned.cfg\n"
+                     f"put {manifest} /incoming/backup.ready.json\n"
+                     "chmod 640 /incoming/backup.ready.json\n").encode()
+            self.assertEqual(sftp(123, principals[0][2], batch).returncode, 0)
+            controller.publish_and_admit(str(root), reader, 30)
+            self.assertEqual(len(admissions), 1)
+            final = root / "published/123/provisioned.cfg"
+            self.assertEqual(final.read_bytes(), DATA)
+            self.assertEqual(final.stat().st_uid, publisher)
+            self.assertEqual(stat.S_IMODE(final.stat().st_mode), 0o440)
         finally:
             if active is not None and active.poll() is None:
                 active.kill()
@@ -507,6 +536,7 @@ class PublisherTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if os.geteuid() != 0 or os.environ.get("F02_PUBLISHER_DISPOSABLE") != "1":
+    if (os.geteuid() != 0 or os.environ.get("F02_PUBLISHER_DISPOSABLE") != "1"
+            or not Path("/.dockerenv").is_file()):
         sys.exit("Disposable root fixture required")
     unittest.main(verbosity=2)
