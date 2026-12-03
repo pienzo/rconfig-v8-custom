@@ -548,6 +548,15 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(admissions, [])
             self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
             storage_config.write_text(json.dumps(storage_policy))
+            # Existing grant passes base reserve but not the private-copy
+            # budget; refuse before invoking the publisher or admitting.
+            limited.f_bavail = storage_policy["minimum_free_bytes"] + 4095
+            with patch.object(controller.os, "fstatvfs", return_value=limited):
+                with self.assertRaises(Refused):
+                    controller.timer_tick(str(root), reader, 123)
+            self.assertEqual((root / "grants/30.json").stat().st_ino, grant_inode)
+            self.assertEqual(admissions, [])
+            self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
             self.assertEqual(controller.timer_tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
             self.assertEqual(len(admissions), 1)
             active_selection['admitted'] = True
