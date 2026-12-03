@@ -394,12 +394,24 @@ class PublisherTest(unittest.TestCase):
             admissions.append(data)
             return b"F02 publication admission recorded (not backup SUCCESS).\n"
 
+        # No unattended action without a distinct root-owned approval marker.
+        with self.assertRaises((Refused, FileNotFoundError)):
+            controller.timer_tick(str(root), reader, 123)
+        enabled = self.make_dir("provisioned-fixture/timer-enabled", 0, 0, 0o700)
+        marker = enabled / "123"
+        self.write(marker, b"enabled-v1\n", 0, 0, 0o644)
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        self.assertFalse(list((root / "grants").iterdir()))
+        marker.chmod(0o400)
+        self.assertFalse(list((root / "grants").iterdir()))
+
         # A normal initial tick creates the grant, then refuses publication
         # until the sender actually uploads a matching completion manifest.
         with self.assertRaises(Refused):
             controller.tick(str(root), reader, 124)  # not enrolled
         with self.assertRaises(Refused):
-            controller.tick(str(root), reader, 123)
+            controller.timer_tick(str(root), reader, 123)
         grant_inode = (root / "grants/30.json").stat().st_ino
         with self.assertRaises(Refused):
             controller.tick(str(root), reader, 123)
@@ -491,14 +503,17 @@ class PublisherTest(unittest.TestCase):
                      f"put {manifest} /incoming/backup.ready.json\n"
                      "chmod 640 /incoming/backup.ready.json\n").encode()
             self.assertEqual(sftp(123, principals[0][2], batch).returncode, 0)
-            self.assertEqual(controller.tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
+            self.assertEqual(controller.timer_tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
             self.assertEqual(len(admissions), 1)
             active_selection['admitted'] = True
             self.assertEqual(controller.tick(str(root), reader, 123), "awaiting receipt")
             self.assertEqual(len(admissions), 1)
             active_selection.clear()
             active_selection['run'] = None
-            self.assertEqual(controller.tick(str(root), reader, 123), "idle")
+            self.assertEqual(controller.timer_tick(str(root), reader, 123), "idle")
+            marker.unlink()
+            with self.assertRaises(FileNotFoundError):
+                controller.timer_tick(str(root), reader, 123)
             final = root / "published/123/provisioned-30.cfg"
             self.assertEqual(final.read_bytes(), DATA)
             self.assertEqual(final.stat().st_uid, publisher)

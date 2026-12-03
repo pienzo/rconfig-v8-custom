@@ -256,6 +256,18 @@ def tick(path, reader, device):
         return "admitted (not backup SUCCESS)"
 
 
+def timer_tick(path, reader, device):
+    # A timer unit alone must never authorize work. The root-owned per-device
+    # marker is a separate, revocable operator approval for unattended ticks.
+    require(os.geteuid() == 0 and type(device) is int and 0 < device <= 4294967294)
+    with contextlib.ExitStack() as stack:
+        root = root_fd(stack, path)
+        enabled = directory(stack, root, "timer-enabled", owner=0, private=True)
+        require(os.fstat(enabled).st_gid == 0)
+        require(bounded_read(enabled, str(device), MAX_RECORD, 0, 0o400) == b"enabled-v1\n")
+    return tick(path, reader, device)
+
+
 def protected_install():
     # A trusted installation is a precondition to importing any Python code
     # as root. These checks also reject accidental invocation from a checkout.
@@ -285,6 +297,8 @@ def main():
             print("F02 grant delivered to protected sender directory.")
         elif operation == "tick" and len(sys.argv) == 4:
             print("F02 managed tick: " + tick(path, reader, run) + ".")
+        elif operation == "timer-tick" and len(sys.argv) == 4:
+            print("F02 managed tick: " + timer_tick(path, reader, run) + ".")
         elif operation == "publish" and len(sys.argv) == 4:
             publish_and_admit(path, reader, run)
             print("F02 publication admitted (not backup SUCCESS).")

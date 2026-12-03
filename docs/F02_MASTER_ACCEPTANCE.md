@@ -169,3 +169,8 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Bounded managed scheduler reconciliation candidate (#375)
 
 #383 accepted 7/7, merged `c4bf950282a3e154852dbe30be3aa9a47233f0ad`. Root-only per-device tick with approved rule/unique run-ID filename policy, protected provisioning marker and nonblocking lock. Fixed read-only Artisan discovery prioritizes admitted pending and then reservation ID order; actual authorization, immutable grant, signed publication and admission remain independent. No new slot/TTL/reissue, no timer installation, no change to default flags or VM. Actual hosted CLI before/after admission/receipt and existing real provisioned SFTP fixture extend coverage; exact-head CI required. Actual sender backup generation/grant protocol, approved timer, retention and installed staging/security remain required.
+
+
+### Dormant managed timer profile candidate (#375)
+
+#384 accepted 16/16 with actual scheduler discovery, grant admission and Horizon receipt markers, merged `18afc358c4f8317de13854ccc0e60f34e98ae28f`. Fixed-path example systemd oneshot/timer templates require explicit per-device root-only approval marker checked by `timer-tick`, as well as existing enrollment/provisioning/strict application gates. Proposed 15 seconds after completion, bounded service lifetime, no auto-install/enable/start. Host hardening does not sandbox the privileged Docker daemon. Actual unit syntax validation and isolated marker/publication tests in CI; installed systemd and sender, approved storage quotas/retention, rollback and independent security/staging review remain required. Exact-head CI required.

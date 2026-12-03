@@ -1,0 +1,12 @@
+[Unit]
+Description=rConfig F02 managed delivery polling for device %i
+ConditionPathExists=/var/lib/rconfig-f02/timer-enabled/%i
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Unit=rconfig-f02-tick@%i.service
+
+[Install]
+WantedBy=timers.target
