@@ -33,6 +33,7 @@ final class ExternalBackupScheduleRecovery
         return config('external-backups.runtime_enabled', false) === true
             && config('external-backups.queue_enabled', false) === true
             && config('external-backups.catchup_enabled', false) === true
+            && ExternalBackupOperationalPolicy::runtimeAllowed()
             && ! config('rConfig.is_demo', false)
             && is_string($epoch) && preg_match('/\A[A-Za-z0-9._-]{1,64}\z/D', $epoch) === 1;
     }

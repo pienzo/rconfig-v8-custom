@@ -27,7 +27,8 @@ final class ExternalBackupInitialDispatch
     public static function enabled(): bool
     {
         return (bool) config('external-backups.runtime_enabled', false)
-            && (bool) config('external-backups.queue_enabled', false);
+            && (bool) config('external-backups.queue_enabled', false)
+            && ExternalBackupOperationalPolicy::runtimeAllowed();
     }
 
     /** @return Builder<ExternalBackupCheckRun> */

@@ -6,6 +6,7 @@ use App\Models\ExternalBackupCheckRun;
 use App\Models\ExternalBackupRule;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupFollowUpDispatch;
+use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
 use App\Services\ExternalBackups\ExternalBackupRunStateService;
@@ -46,7 +47,7 @@ final class ExternalBackupFollowUpObservationJob implements ShouldQueue
         ExternalBackupSafeDigestAdapter $digest,
         ExternalBackupReceiptAcceptanceService $receipts
     ): void {
-        if (! config('external-backups.runtime_enabled', false) || ! config('external-backups.queue_enabled', false)) {
+        if (! ExternalBackupInitialDispatch::enabled()) {
             return;
         }
 

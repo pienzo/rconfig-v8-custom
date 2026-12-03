@@ -7,8 +7,8 @@ return [
     // OFF until trusted F02 upload-finalization and descriptor handoff pass staging.
     'receipt_acceptance_enabled' => (bool) env('RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED', false),
     'receipt_hmac_key' => env('RCONFIG_F02_RECEIPT_HMAC_KEY', ''),
-    // Strict operational acceptance must require trusted publication. OFF only
-    // for the existing gated compatibility/synthetic path until publisher approval.
+    // Mandatory for operational activation, dispatch and receipt acceptance.
+    // OFF is dormant; legacy receipt compatibility is isolated-test-only.
     'trusted_delivery_required' => env('RCONFIG_F02_TRUSTED_DELIVERY_REQUIRED', false),
     // Ed25519 verification key only. The private key belongs to the publisher.
     'publisher_public_key' => env('RCONFIG_F02_PUBLISHER_PUBLIC_KEY', ''),
