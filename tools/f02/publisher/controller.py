@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 from issue_grant import issue, load_bindings, validate_scope
-from publish import (MAX_RECORD, Refused, basename, bounded_read, decode,
+from publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read, decode,
                      directory, exists, own_fd, rename_exclusive, require,
                      root_fd, valid_grant, window, write_all)
 
@@ -137,7 +137,7 @@ def private_delivery(path, response, group):
         window(response)
 
 
-def authorized_grant(path, reader, run, device, filename, expected_rule=None):
+def authorized_grant(path, reader, run, device, filename, expected_rule=None, capacity_check=None):
     require(os.geteuid() == 0 and type(run) is int and run > 0
             and type(device) is int and device > 0 and basename(filename))
     with contextlib.ExitStack() as stack:
@@ -158,11 +158,16 @@ def authorized_grant(path, reader, run, device, filename, expected_rule=None):
         validate_scope(scope)
         require(scope["run"] == run and scope["device"] == device and scope["filename"] == filename)
         require(expected_rule is None or scope["rule"] == expected_rule)
+        if capacity_check is not None:
+            # New grant: budget both incoming bytes and a private copy. An
+            # immutable existing grant may already have consumed upload space.
+            new_grant = not exists(grants, str(run) + ".json")
+            capacity_check(2 * scope["max_bytes"] if new_grant else 0)
         response = issue(path, selected["uploader_uid"], scope)
         private_delivery(path, response, groups[device])
 
 
-def publish_and_admit(path, reader, run):
+def publish_and_admit(path, reader, run, capacity_check=None):
     require(os.geteuid() == 0 and type(run) is int and run > 0)
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)
@@ -175,6 +180,9 @@ def publish_and_admit(path, reader, run):
         require(selected is not None and selected["uploader_uid"] == grant["uploader_uid"]
                 and selected["reader_gid"] == grant["reader_gid"])
         window(grant)
+        if capacity_check is not None:
+            # Conservative even for a recovery with a persisted private copy.
+            capacity_check(grant["max_bytes"])
         proof = command(["/usr/bin/python3", "-E", "-s", "-B",
                          str(Path(__file__).with_name("publish.py").resolve()), path, str(run)],
                         timeout=120, user=config["publisher_uid"], group=config["publisher_gid"],
@@ -220,7 +228,55 @@ def next_delivery(reader, device, rule):
     return candidate
 
 
-def tick(path, reader, device):
+def dedicated_storage(root):
+    # A same-device bind or an ordinary directory on the OS filesystem is
+    # not a dedicated storage volume. This is a conservative layout check,
+    # not proof of kernel quota configuration or underlying disk isolation.
+    with contextlib.ExitStack() as stack:
+        parent = own_fd(stack, os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=root))
+        return os.fstat(root).st_dev != os.fstat(parent).st_dev
+
+
+def storage_guard(path, device, extra_bytes=0):
+    """Read-only admission headroom guard, never a hard quota or cleanup."""
+    require(os.geteuid() == 0 and type(device) is int and device > 0
+            and type(extra_bytes) is int and 0 <= extra_bytes <= 2 * MAX_FILE)
+    with contextlib.ExitStack() as stack:
+        root = root_fd(stack, path)
+        policy = decode(bounded_read(root, "storage.json", MAX_RECORD, 0, 0o600))
+        require(set(policy) == {"version", "minimum_free_bytes", "minimum_free_inodes"}
+                and type(policy["version"]) is int and policy["version"] == 1)
+        for key, floor in (("minimum_free_bytes", 64 * 1024 * 1024), ("minimum_free_inodes", 128)):
+            require(type(policy[key]) is int and floor <= policy[key] <= 9223372036854775807)
+        require(dedicated_storage(root))
+        grants = directory(stack, root, "grants", owner=0)
+        config, devices = load_bindings(root, grants)
+        selected = devices.get(device)
+        require(selected is not None)
+        publisher = config["publisher_uid"]
+        claims = directory(stack, root, "claims", owner=publisher, private=True)
+        quarantine = directory(stack, root, "quarantine", owner=0)
+        jail = directory(stack, quarantine, str(device), owner=0)
+        incoming = directory(stack, jail, "incoming", owner=selected["uploader_uid"])
+        delivery = directory(stack, jail, "grants", owner=0)
+        published = directory(stack, root, "published", owner=0)
+        final = directory(stack, published, str(device), owner=publisher)
+        private = directory(stack, published, ".private-" + str(device), owner=publisher, private=True)
+        filesystem = os.fstat(root).st_dev
+        require(all(os.fstat(fd).st_dev == filesystem for fd in (
+            grants, claims, quarantine, jail, incoming, delivery, published, final, private
+        )))
+        usage = os.fstatvfs(root)
+        # f_bavail excludes filesystem-reserved blocks; f_favail is the
+        # available inode count. Unknown/unusable accounting fails closed.
+        require(usage.f_frsize > 0 and usage.f_bavail >= 0 and usage.f_favail >= 0
+                and usage.f_files > 0
+                and not usage.f_flag & os.ST_RDONLY
+                and usage.f_bavail * usage.f_frsize >= policy["minimum_free_bytes"] + extra_bytes
+                and usage.f_favail >= policy["minimum_free_inodes"] + 8)
+
+
+def tick(path, reader, device, unattended=False):
     """One bounded attempt for one enrolled sender. No new occurrence or TTL."""
     require(os.geteuid() == 0 and type(device) is int and device > 0)
     with contextlib.ExitStack() as stack:
@@ -236,6 +292,12 @@ def tick(path, reader, device):
         jail = directory(stack, quarantine, str(device), owner=0)
         # Separate directory flock serializes concurrent ticks, not SFTP.
         fcntl.flock(jail, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        capacity_check = None
+        if unattended:
+            def capacity_check(extra):
+                storage_guard(path, device, extra)
+
+            capacity_check(0)
         rule = entry["rule"]
         candidate = next_delivery(reader, device, rule)
         if candidate is None:
@@ -244,7 +306,8 @@ def tick(path, reader, device):
             return "awaiting receipt"
         run = candidate["run"]
         filename = entry["filename"].replace("{run}", str(run))
-        authorized_grant(path, reader, run, device, filename, expected_rule=rule)
+        authorized_grant(path, reader, run, device, filename, expected_rule=rule,
+                         capacity_check=capacity_check)
         # Re-read before publication; an admission or newly recovered older
         # occurrence must not cause another publication in this tick.
         current = next_delivery(reader, device, rule)
@@ -252,7 +315,7 @@ def tick(path, reader, device):
             return "selection changed"
         if current["admitted"]:
             return "awaiting receipt"
-        publish_and_admit(path, reader, run)
+        publish_and_admit(path, reader, run, capacity_check=capacity_check)
         return "admitted (not backup SUCCESS)"
 
 
@@ -265,7 +328,7 @@ def timer_tick(path, reader, device):
         enabled = directory(stack, root, "timer-enabled", owner=0, private=True)
         require(os.fstat(enabled).st_gid == 0)
         require(bounded_read(enabled, str(device), MAX_RECORD, 0, 0o400) == b"enabled-v1\n")
-    return tick(path, reader, device)
+    return tick(path, reader, device, unattended=True)
 
 
 def protected_install():

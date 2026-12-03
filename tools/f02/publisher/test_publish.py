@@ -404,6 +404,41 @@ class PublisherTest(unittest.TestCase):
             controller.timer_tick(str(root), reader, 123)
         self.assertFalse(list((root / "grants").iterdir()))
         marker.chmod(0o400)
+        # Even with an approved timer, absent storage policy or a normal
+        # same-filesystem directory must refuse before issuing any grant.
+        with self.assertRaises(FileNotFoundError):
+            controller.timer_tick(str(root), reader, 123)
+        storage_policy = {"version": 1, "minimum_free_bytes": 64 * 1024 * 1024,
+                          "minimum_free_inodes": 128}
+        storage_config = root / "storage.json"
+        self.write(storage_config, json.dumps(storage_policy).encode(), 0, 0, 0o600)
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        self.assertFalse(list((root / "grants").iterdir()))
+
+        # The disposable container cannot mount a separate filesystem.
+        # Substitute ONLY the distinct-volume predicate, not statvfs or
+        # policy, path and capacity checks.
+        mount_check = patch.object(controller, "dedicated_storage", return_value=True)
+        mount_check.start()
+        self.addCleanup(mount_check.stop)
+        storage_config.write_text(json.dumps(dict(storage_policy, minimum_free_bytes=9223372036854775807)))
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        storage_config.write_text(json.dumps(dict(storage_policy, minimum_free_inodes=9223372036854775807)))
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        storage_config.write_text(json.dumps(storage_policy))
+        # Reserve by itself is insufficient if the proposed grant would
+        # need more space for its upload and private publication copy.
+        stats = os.statvfs(root)
+        limited = type("Capacity", (), {
+            "f_frsize": 1, "f_bavail": storage_policy["minimum_free_bytes"] + 4096,
+            "f_favail": 1000, "f_files": 1000, "f_flag": stats.f_flag,
+        })()
+        with patch.object(controller.os, "fstatvfs", return_value=limited):
+            with self.assertRaises(Refused):
+                controller.timer_tick(str(root), reader, 123)
         self.assertFalse(list((root / "grants").iterdir()))
 
         # A normal initial tick creates the grant, then refuses publication
@@ -503,6 +538,16 @@ class PublisherTest(unittest.TestCase):
                      f"put {manifest} /incoming/backup.ready.json\n"
                      "chmod 640 /incoming/backup.ready.json\n").encode()
             self.assertEqual(sftp(123, principals[0][2], batch).returncode, 0)
+            # Space may have fallen since grant issuance. The original
+            # grant, upload and identity survive refusal; no auto-deletion.
+            storage_config.write_text(json.dumps(dict(storage_policy, minimum_free_inodes=9223372036854775807)))
+            with self.assertRaises(Refused):
+                controller.timer_tick(str(root), reader, 123)
+            self.assertEqual((root / "grants/30.json").stat().st_ino, grant_inode)
+            self.assertEqual((a_jail / "incoming/provisioned-30.cfg").read_bytes(), DATA)
+            self.assertEqual(admissions, [])
+            self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
+            storage_config.write_text(json.dumps(storage_policy))
             self.assertEqual(controller.timer_tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
             self.assertEqual(len(admissions), 1)
             active_selection['admitted'] = True
