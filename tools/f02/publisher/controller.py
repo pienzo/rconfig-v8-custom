@@ -6,6 +6,7 @@ Install reviewed root-owned code outside writable checkouts. Never grant this
 command, the Docker socket or the publisher identity to a sender.
 """
 import contextlib
+import grp
 import json
 import os
 from pathlib import Path
@@ -96,7 +97,9 @@ def identities(config, devices):
         # publisher; no supplementary memberships that cross this boundary.
         require(uid != 1000 and gid > 0 and gid not in reader_groups
                 and gid != publisher_gid and gid not in groups.values()
-                and set(os.getgrouplist(account.pw_name, gid)) == {gid})
+                and set(os.getgrouplist(account.pw_name, gid)) == {gid}
+                and set(grp.getgrgid(gid).gr_mem) <= {account.pw_name}
+                and all(other.pw_uid == uid or other.pw_gid != gid for other in pwd.getpwall()))
         groups[device] = gid
     return groups
 
@@ -134,7 +137,8 @@ def private_delivery(path, response, group):
 
 
 def authorized_grant(path, reader, run, device, filename):
-    require(os.geteuid() == 0 and basename(filename))
+    require(os.geteuid() == 0 and type(run) is int and run > 0
+            and type(device) is int and device > 0 and basename(filename))
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)
         grants = directory(stack, root, "grants", owner=0)
@@ -157,7 +161,7 @@ def authorized_grant(path, reader, run, device, filename):
 
 
 def publish_and_admit(path, reader, run):
-    require(os.geteuid() == 0)
+    require(os.geteuid() == 0 and type(run) is int and run > 0)
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)
         grants = directory(stack, root, "grants", owner=0)
