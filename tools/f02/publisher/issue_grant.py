@@ -29,7 +29,7 @@ def validate_scope(scope):
             and scope["max_bytes"] <= MAX_FILE and basename(scope["filename"]))
 
 
-def binding(root, scope, authenticated_uid, grants):
+def load_bindings(root, grants):
     config = decode(bounded_read(root, "device-bindings.json", 131072, 0, 0o600))
     require(set(config) == {"version", "publisher_uid", "publisher_gid", "devices"}
             and type(config["version"]) is int and config["version"] == 1)
@@ -47,6 +47,11 @@ def binding(root, scope, authenticated_uid, grants):
                 and entry["uploader_uid"] != config["publisher_uid"])
         devices[entry["device"]] = entry
         uids.add(entry["uploader_uid"])
+    return config, devices
+
+
+def binding(root, scope, authenticated_uid, grants):
+    _, devices = load_bindings(root, grants)
     selected = devices.get(scope["device"])
     require(selected is not None and selected["uploader_uid"] == authenticated_uid)
     return selected
