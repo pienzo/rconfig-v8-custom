@@ -15,6 +15,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 
 function scheduledReceiptFailure(Throwable $exception): void
@@ -33,11 +34,12 @@ function scheduledReceiptCheck(bool $ok, string $stage): void
 }
 
 $sftp = getenv('F02_SYNTHETIC_SFTP_RECEIPT') === '1';
+$managed = getenv('F02_SYNTHETIC_MANAGED_RECEIPT') === '1';
 $multi = getenv('F02_SYNTHETIC_MULTI_RECEIPT') === '1';
 $mixed = getenv('F02_SYNTHETIC_MIXED_RECEIPT') === '1';
 $redisDb = $mixed ? '7' : ($multi ? '9' : ($sftp ? '11' : '13'));
 $cacheDb = $mixed ? '8' : ($multi ? '10' : ($sftp ? '12' : '14'));
-if (($mixed && ! $multi) || ($multi && ! $sftp) || getenv('GITHUB_ACTIONS') !== 'true' || getenv('APP_ENV') !== 'testing'
+if (($managed && (! $sftp || $multi || $mixed)) || ($mixed && ! $multi) || ($multi && ! $sftp) || getenv('GITHUB_ACTIONS') !== 'true' || getenv('APP_ENV') !== 'testing'
     || getenv('F02_SYNTHETIC_HORIZON') !== '1'
     || getenv('DB_HOST') !== '127.0.0.1' || getenv('DB_DATABASE') !== 'v8core_test'
     || getenv('REDIS_HOST') !== '127.0.0.1' || getenv('REDIS_DB') !== $redisDb
@@ -108,6 +110,9 @@ $files = [];
 $identities = [];
 $expectedTokens = [];
 $master = null;
+$managedTransport = null;
+$managedProof = null;
+$managedEnvironment = [];
 $failed = false;
 $deliveryCount = $sftp ? DB::table('custom_backup_notification_deliveries')->count() : 0;
 
@@ -135,7 +140,7 @@ try {
             'filename_pattern' => $sftp ? 'backup.cfg' : 'synthetic_*.cfg',
             'minimum_bytes' => $mixed && $index === 2 ? 1048576 : 1,
             'quiet_seconds' => 2,
-            'deadline_seconds' => ! $sftp ? 300 : ($mixed && $index === 2 ? 120 : 180),
+            'deadline_seconds' => ! $sftp || $managed ? 300 : ($mixed && $index === 2 ? 120 : 180),
             'clock_skew_seconds' => 5,
             'enabled' => true,
         ]);
@@ -160,6 +165,72 @@ try {
         $expiryEvent = $expiryEvents[0];
     }
 
+    if ($managed) {
+        scheduledReceiptCheck(config('external-backups.trusted_delivery_required') === true, 'managed admission gate');
+        foreach ($events as $event) {
+            $event->run($app);
+        }
+        $run = ExternalBackupCheckRun::where('rule_id', $rules[1]->id)->sole();
+        scheduledReceiptCheck($run->status === 'pending' && $queue->size('ExternalBackupChecks') === 1
+            && $run->last_observed_at_utc === null && ! $run->receipt()->exists(), 'reserved real managed occurrence');
+        $input = new InputStream;
+        $managedTransport = new Process([
+            'docker', 'run', '--rm', '-i', '--init', '--network', 'none',
+            '--security-opt', 'no-new-privileges',
+            '--env', 'GITHUB_ACTIONS=true', '--env', 'F02_SFTP_DISPOSABLE=1',
+            '--env', 'F02_SFTP_MANAGED=1', '--env', 'F02_SFTP_LIVE_LOCK=1',
+            '--env', 'F02_SFTP_DEVICE=' . $devices[1]->id,
+            '--env', 'F02_SFTP_READER_GID=' . posix_getegid(),
+            '--mount', 'type=bind,source=' . $inbox . ',target=/managed/published',
+            '--mount', 'type=bind,source=' . $root . '/tools/f02/publisher,target=/publisher,readonly',
+            '--mount', 'type=bind,source=' . $root . '/tests/staging/f02-sftp/managed_fixture.py,target=/managed-fixture.py,readonly',
+            'rconfig-f02-sftp-ci',
+        ], $root, null, $input, 100);
+        $managedTransport->start();
+        $until = microtime(true) + 35;
+        $public = [];
+        while (preg_match('/^F02_MANAGED_PUBLIC_KEY=(base64:[A-Za-z0-9+\/]{43}=)\r?$/m', $managedTransport->getOutput(), $public) !== 1) {
+            scheduledReceiptCheck($managedTransport->isRunning() && microtime(true) < $until
+                && strlen($managedTransport->getOutput()) < 8192, 'managed transport public key readiness');
+            usleep(100000);
+        }
+        config()->set('external-backups.publisher_public_key', $public[1]);
+        $managedEnvironment = ['RCONFIG_F02_PUBLISHER_PUBLIC_KEY' => $public[1]];
+        $authorize = static function (int $device) use ($root, $run, $managedEnvironment): Process {
+            $process = new Process([PHP_BINARY, 'artisan', 'rconfig:f02-authorize-grant'], $root, $managedEnvironment,
+                json_encode([1, $run->id, $device, 'backup.cfg'], JSON_THROW_ON_ERROR) . "\n", 15);
+            $process->run();
+
+            return $process;
+        };
+        scheduledReceiptCheck(! $authorize((int) $devices[1]->id + 1)->isSuccessful(), 'foreign authenticated device refused');
+        $authorized = $authorize((int) $devices[1]->id);
+        scheduledReceiptCheck($authorized->isSuccessful() && strlen($authorized->getOutput()) <= 4097, 'actual Artisan grant authorization');
+        $input->write($authorized->getOutput());
+        $input->close();
+        $managedTransport->wait();
+        scheduledReceiptCheck($managedTransport->isSuccessful() && strlen($managedTransport->getOutput()) < 8192, 'managed SFTP and protected publisher');
+        $proof = [];
+        scheduledReceiptCheck(preg_match('/^F02_MANAGED_PROOF=([A-Za-z0-9+\/=]+\.[A-Za-z0-9+\/=]+)\r?$/m', $managedTransport->getOutput(), $proof) === 1, 'private signed publication proof');
+        $managedProof = $proof[1];
+        $managedTransport->clearOutput();
+        $managedTransport->clearErrorOutput();
+        $admit = static function (string $proof) use ($root, $managedEnvironment): Process {
+            $process = new Process([PHP_BINARY, 'artisan', 'rconfig:f02-admit-publication'], $root, $managedEnvironment, $proof . "\n", 25);
+            $process->run();
+
+            return $process;
+        };
+        $wrong = explode('.', $managedProof)[0] . '.' . base64_encode(str_repeat('x', 64));
+        scheduledReceiptCheck(! $admit($wrong)->isSuccessful()
+            && ! DB::table('external_backup_delivery_admissions')->where('check_run_id', $run->id)->exists()
+            && ! $run->receipt()->exists(), 'forged publication refused without receipt');
+        scheduledReceiptCheck($admit($managedProof)->isSuccessful() && $admit($managedProof)->isSuccessful(), 'actual Artisan admission and retry');
+        scheduledReceiptCheck(DB::table('external_backup_delivery_admissions')->where('check_run_id', $run->id)->count() === 1
+            && $run->fresh()->status === 'pending' && ! $run->receipt()->exists(), 'one admission before worker SUCCESS');
+        echo "F02_MANAGED_SFTP_GRANT_ADMISSION_OK (SYNTHETIC_ONLY)\n";
+    }
+
     if ($sftp) {
         $arguments = [
             'docker', 'run', '--rm', '--init', '--network', 'none',
@@ -176,32 +247,34 @@ try {
         }
         array_push($arguments, '--mount', 'type=bind,source=' . $inbox . ',target=/handoff-export',
             'rconfig-f02-sftp-ci');
-        $transport = new Process($arguments, $root, null, null, 90);
-        $transport->mustRun();
-        $lines = explode("\n", $transport->getOutput());
-        foreach ([
-            'F02_REAL_SFTP_QUARANTINE_OK (SYNTHETIC_ONLY)',
-            'F02_SFTP_ISOLATED_HANDOFF_OK (DESCRIPTOR_ONLY_NOT_BACKUP_SUCCESS)',
-        ] as $marker) {
-            scheduledReceiptCheck(in_array($marker, $lines, true), 'actual SFTP fixture marker');
-        }
-        scheduledReceiptCheck(count(array_keys($lines, 'F02_SFTP_NATIVE_DESCRIPTOR_OK (NO_BACKUP_SUCCESS)', true)) === count($devices), 'actual native transport descriptor count');
-        if ($multi) {
+        if (! $managed) {
+            $transport = new Process($arguments, $root, null, null, 90);
+            $transport->mustRun();
+            $lines = explode("\n", $transport->getOutput());
             foreach ([
-                'F02_SFTP_MULTI_DEVICE_INDEPENDENT_TRANSFER_OK (SYNTHETIC_ONLY)',
-                'F02_SFTP_MULTI_DEVICE_ISOLATED_PUBLICATION_OK (SYNTHETIC_ONLY)',
+                'F02_REAL_SFTP_QUARANTINE_OK (SYNTHETIC_ONLY)',
+                'F02_SFTP_ISOLATED_HANDOFF_OK (DESCRIPTOR_ONLY_NOT_BACKUP_SUCCESS)',
             ] as $marker) {
-                scheduledReceiptCheck(in_array($marker, $lines, true), 'actual multi-device transport marker');
+                scheduledReceiptCheck(in_array($marker, $lines, true), 'actual SFTP fixture marker');
+            }
+            scheduledReceiptCheck(count(array_keys($lines, 'F02_SFTP_NATIVE_DESCRIPTOR_OK (NO_BACKUP_SUCCESS)', true)) === count($devices), 'actual native transport descriptor count');
+            if ($multi) {
+                foreach ([
+                    'F02_SFTP_MULTI_DEVICE_INDEPENDENT_TRANSFER_OK (SYNTHETIC_ONLY)',
+                    'F02_SFTP_MULTI_DEVICE_ISOLATED_PUBLICATION_OK (SYNTHETIC_ONLY)',
+                ] as $marker) {
+                    scheduledReceiptCheck(in_array($marker, $lines, true), 'actual multi-device transport marker');
+                }
             }
         }
         foreach ($files as $index => $file) {
             $folder = dirname($file);
             clearstatcache();
             scheduledReceiptCheck(is_dir($folder) && is_link($folder) === false
-                && fileowner($folder) === 0 && filegroup($folder) === posix_getegid()
+                && fileowner($folder) === ($managed ? 2005 : 0) && filegroup($folder) === posix_getegid()
                 && (fileperms($folder) & 0777) === 0750 && is_writable($folder) === false
                 && is_file($file) && is_link($file) === false
-                && fileowner($file) === 0 && filegroup($file) === posix_getegid()
+                && fileowner($file) === ($managed ? 2005 : 0) && filegroup($file) === posix_getegid()
                 && (fileperms($file) & 0777) === 0440 && is_readable($file)
                 && is_writable($file) === false, 'published file read-only for worker');
             $identity = lstat($file);
@@ -235,8 +308,10 @@ try {
     }
 
     $ruleIds = array_values(array_map(static fn ($rule): int => (int) $rule->id, $rules));
-    foreach ($events as $event) {
-        $event->run($app);
+    if (! $managed) {
+        foreach ($events as $event) {
+            $event->run($app);
+        }
     }
     scheduledReceiptCheck($queue->size('ExternalBackupChecks') === count($rules)
         && ExternalBackupCheckRun::whereIn('rule_id', $ruleIds)->count() === count($rules)
@@ -307,7 +382,7 @@ try {
     }
 
     // Existing single-worker supervisor configuration, dedicated test Redis.
-    $master = new Process([PHP_BINARY, 'artisan', 'horizon', '--environment=production'], $root, null, null, $mixed ? 220 : 100);
+    $master = new Process([PHP_BINARY, 'artisan', 'horizon', '--environment=production'], $root, $managedEnvironment, null, $mixed ? 220 : 100);
     $master->start();
     $await = static function (Closure $condition, string $label, int $timeout = 45) use ($master): void {
         $deadline = microtime(true) + $timeout;
@@ -402,6 +477,15 @@ try {
         return $receiptIds;
     };
     $receiptIds = $verify();
+    if ($managed) {
+        $admittedRun = ExternalBackupCheckRun::where('rule_id', $rules[1]->id)->sole();
+        $admission = DB::table('external_backup_delivery_admissions')->where('check_run_id', $admittedRun->id)->sole();
+        scheduledReceiptCheck(hash_equals($expectedTokens[1], (string) $admission->file_token)
+            && hash_equals($expectedTokens[1], (string) $admittedRun->receipt->verified_file_token), 'same signed and verified physical descriptor');
+        scheduledReceiptCheck($managedProof !== null && $admit($managedProof)->isSuccessful()
+            && $verify() === $receiptIds, 'terminal signed proof replay unchanged');
+        echo "F02_MANAGED_SFTP_HORIZON_EXACT_RECEIPT_OK (SYNTHETIC_ONLY)\n";
+    }
     if ($mixed) {
         echo "F02_MIXED_DEVICE_TERMINAL_ISOLATION_OK (SYNTHETIC_ONLY)\n";
     } elseif ($multi) {
@@ -471,6 +555,9 @@ try {
     $failed = true;
     scheduledReceiptFailure($exception);
 } finally {
+    if ($managedTransport !== null && $managedTransport->isRunning()) {
+        $managedTransport->stop(2);
+    }
     if ($master !== null) {
         if (! $master->isRunning()) {
             fwrite(STDERR, "F02 scheduled receipt probe failed: Horizon exited before shutdown request\n");
@@ -506,6 +593,9 @@ try {
                 ->whereIn('source_id', $runIds)->delete();
         }
         ExternalBackupFileReceipt::whereIn('check_run_id', $runIds)->delete();
+        if ($managed) {
+            DB::table('external_backup_delivery_admissions')->whereIn('check_run_id', $runIds)->delete();
+        }
         ExternalBackupCheckRun::where('rule_id', $rule->id)->delete();
         $rule->delete();
     }

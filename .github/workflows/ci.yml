@@ -563,7 +563,7 @@ jobs:
             rmdir -- "$context"
             sudo find "$inbox" -xdev -mindepth 1 -maxdepth 2 -delete
             sudo rmdir -- "$inbox"
-            rm -f -- "$RUNNER_TEMP/f02-sftp-receipt.log" "$RUNNER_TEMP/f02-sftp-negative.log" "$RUNNER_TEMP/f02-sftp-multi-receipt.log" "$RUNNER_TEMP/f02-sftp-mixed-receipt.log"
+            rm -f -- "$RUNNER_TEMP/f02-sftp-receipt.log" "$RUNNER_TEMP/f02-sftp-negative.log" "$RUNNER_TEMP/f02-sftp-multi-receipt.log" "$RUNNER_TEMP/f02-sftp-mixed-receipt.log" "$RUNNER_TEMP/f02-managed-receipt.log"
           }
           trap cleanup EXIT
           sudo chown "0:$(id -g)" "$inbox"
@@ -574,7 +574,8 @@ jobs:
           run_sftp_probe() {
             F02_SYNTHETIC_SFTP_RECEIPT=1 F02_SYNTHETIC_HORIZON=1 REDIS_DB="${1:-11}" REDIS_CACHE_DB="${2:-12}" \
             F02_SYNTHETIC_MULTI_RECEIPT="${3:-0}" F02_SYNTHETIC_MIXED_RECEIPT="${4:-0}" \
-            HORIZON_PREFIX="f02_sftp_ci_${3:-0}_${4:-0}:" CACHE_PREFIX="f02_sftp_ci_${3:-0}_${4:-0}" \
+            F02_SYNTHETIC_MANAGED_RECEIPT="${5:-0}" RCONFIG_F02_TRUSTED_DELIVERY_REQUIRED="${6:-false}" \
+            HORIZON_PREFIX="f02_sftp_ci_${3:-0}_${4:-0}_${5:-0}:" CACHE_PREFIX="f02_sftp_ci_${3:-0}_${4:-0}_${5:-0}" \
             QUEUE_CONNECTION=redis CACHE_DRIVER=redis CACHE_STORE=redis MAIL_MAILER=log \
             RCONFIG_F02_RUNTIME_ENABLED=true RCONFIG_F02_QUEUE_ENABLED=true \
             RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED=true RCONFIG_F02_FINALIZATION_APPROVED=true \
@@ -600,6 +601,12 @@ jobs:
           grep -Fxq 'F02 REAL_SCHEDULE_EVENT_HORIZON_NATIVE_RECEIPT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-receipt.log"
           grep -Fxq 'F02_SCHEDULED_RECEIPT_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-receipt.log"
           # Only the disposable root created above; first worker has stopped.
+          sudo find "$inbox" -xdev -mindepth 1 -maxdepth 2 -delete
+          test -z "$(ls -A "$inbox")"
+          run_sftp_probe 11 12 0 0 1 true | tee "$RUNNER_TEMP/f02-managed-receipt.log"
+          grep -Fxq 'F02_MANAGED_SFTP_GRANT_ADMISSION_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
+          grep -Fxq 'F02_MANAGED_SFTP_HORIZON_EXACT_RECEIPT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
+          grep -Fxq 'F02_SCHEDULED_RECEIPT_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
           sudo find "$inbox" -xdev -mindepth 1 -maxdepth 2 -delete
           test -z "$(ls -A "$inbox")"
           run_sftp_probe 9 10 1 | tee "$RUNNER_TEMP/f02-sftp-multi-receipt.log"
