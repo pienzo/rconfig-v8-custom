@@ -9,6 +9,7 @@ use App\Models\Task;
 use App\Services\ExternalBackups\ExternalBackupDeliveryAdmission;
 use App\Services\ExternalBackups\ExternalBackupDirectoryScanner;
 use App\Services\ExternalBackups\ExternalBackupGrantAuthorization;
+use App\Services\ExternalBackups\ExternalBackupInitialDispatch;
 use App\Services\ExternalBackups\ExternalBackupObservationPolicy;
 use App\Services\ExternalBackups\ExternalBackupPublicationAdmission;
 use App\Services\ExternalBackups\ExternalBackupReceiptAcceptanceService;
@@ -279,6 +280,62 @@ test('F02 authenticated publication bridge binds the signed final descriptor bef
     $bridge->admit($valid);
     expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
     expect(ExternalBackupFileReceipt::count())->toBe(1);
+});
+
+test('F02 operational worker refuses missing managed policy and accepts only admitted native observation', function () {
+    $previousEnvironment = app()->environment();
+    $previousConfig = config('app.env');
+    $keys = sodium_crypto_sign_keypair();
+    $public = 'base64:' . base64_encode(sodium_crypto_sign_publickey($keys));
+    $secret = sodium_crypto_sign_secretkey($keys);
+    $before = $this->run->fresh()->getRawOriginal();
+    $evidence = $this->descriptorEvidence;
+    $claim = [
+        1, $this->run->id, $this->rule->id, $this->device->id,
+        $this->instant->subMinute()->getTimestamp(), $this->instant->addMinute()->getTimestamp(),
+        str_repeat('c', 32), basename($this->file), $evidence['sha256'],
+        $evidence['size'], $evidence['device'], $evidence['inode'], $evidence['mtime'],
+        $evidence['ctime'], $evidence['mtime_ns'], $evidence['ctime_ns'],
+    ];
+    $payload = json_encode($claim, JSON_THROW_ON_ERROR);
+    $proof = base64_encode($payload) . '.' . base64_encode(sodium_crypto_sign_detached("rconfig-f02-publication-v1\0" . $payload, $secret));
+    try {
+        app()->instance('env', 'production');
+        config()->set('app.env', 'production');
+        foreach ([[false, $public], [true, ''], [true, 'base64:bad'], ['true', $public]] as [$required, $key]) {
+            config()->set('external-backups.trusted_delivery_required', $required);
+            config()->set('external-backups.publisher_public_key', $key);
+            expect(ExternalBackupInitialDispatch::enabled())->toBeFalse();
+            f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+            expect($this->run->fresh()->getRawOriginal())->toBe($before);
+            expect(ExternalBackupFileReceipt::count())->toBe(0);
+        }
+
+        config()->set('external-backups.trusted_delivery_required', true);
+        config()->set('external-backups.publisher_public_key', $public);
+        expect(ExternalBackupInitialDispatch::enabled())->toBeTrue();
+        f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+        expect($this->run->fresh()->getRawOriginal())->toBe($before);
+        expect(ExternalBackupFileReceipt::count())->toBe(0);
+
+        app(ExternalBackupPublicationAdmission::class)->admit($proof);
+        expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
+        config()->set('external-backups.trusted_delivery_required', false);
+        f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+        expect($this->run->fresh()->getRawOriginal())->toBe($before);
+        expect(ExternalBackupFileReceipt::count())->toBe(0);
+        config()->set('external-backups.trusted_delivery_required', true);
+        expect(fn () => app(ExternalBackupReceiptAcceptanceService::class)->accept(
+            $this->run->id, $this->instant->addSeconds(4), basename($this->file), $evidence
+        ))->toThrow(DomainException::class, 'worker observation');
+        f02RunVerifiedFollowUp($this->run, $this->prior, $this->instant);
+        expect($this->run->fresh()->status)->toBe('success');
+        expect(ExternalBackupFileReceipt::count())->toBe(1);
+        expect(DB::table('external_backup_delivery_admissions')->count())->toBe(1);
+    } finally {
+        app()->instance('env', $previousEnvironment);
+        config()->set('app.env', $previousConfig);
+    }
 });
 
 test('F02 follow-up leaves a stable candidate PENDING while receipt gate is OFF', function () {

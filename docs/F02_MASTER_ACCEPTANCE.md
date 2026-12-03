@@ -149,3 +149,8 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Managed end-to-end integration candidate (#375)
 
 #379 accepted 16/16 after unchanged-head retry of infrastructure cache failure, merged `010aba630385f76113450f719d311f75eef2b15f`. Existing hosted scheduled receipt probe extends actual due event, pending SQL occurrence, actual grant authorization Artisan CLI, separate isolated grant-store/publisher and SFTP key-authenticated fixed fixture principal, protected publication and signed proof, actual admission Artisan CLI and real Horizon receipt on matching native descriptor. Negative foreign device/UID and forged proof, repeated exact admission and terminal receipt replay. No real operational controller or provisioning approval; fixture-specific trust and credentials only. Exact-head CI required.
+
+
+### Mandatory managed operational profile (candidate #375)
+
+#380 accepted 7/7 with actual managed SFTP grant admission and exact Horizon receipt markers; merged `dd3ef36ca6209295a10f54b76528b19ab3ee9eb8`. `ExternalBackupOperationalPolicy` requires strict boolean trusted-delivery mode, valid canonical public key and all existing activation gates outside isolated testing; enforces activation, reservation/dispatch, worker and acceptance boundaries. The diagnostic direct acceptance path and historical unadmitted compatibility are not operational paths; never deploy with APP_ENV=testing. Pending expiry retains its existing gate. No backfill or fabricated provenance for historic successes, no schema/default enable. Actual approved controller, isolated sender provisioning, staging validation and independent review remain. Exact-head CI required.

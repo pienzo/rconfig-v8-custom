@@ -46,6 +46,10 @@ final class ExternalBackupOccurrenceClaimService
 
     private function claimInternal(int $ruleId, CarbonImmutable $scheduledAt, ?CarbonImmutable $checkedMinute): ExternalBackupCheckRun
     {
+        if (! ExternalBackupOperationalPolicy::runtimeAllowed()) {
+            throw new DomainException('F02 operational occurrence reservation is unavailable.');
+        }
+
         $utc = $scheduledAt->setTimezone('UTC');
 
         if ($ruleId < 1 || $utc->getTimestamp() < 0 || $utc->microsecond !== 0) {
