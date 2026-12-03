@@ -175,6 +175,50 @@ test('F02 strict worker requires trusted delivery and retries the same generatio
     expect(ExternalBackupFileReceipt::count())->toBe(1);
 });
 
+test('F02 managed discovery is read-only, scoped, and retains admitted pending work before advancing', function () {
+    config()->set('external-backups.trusted_delivery_required', true);
+    $keys = sodium_crypto_sign_keypair();
+    config()->set('external-backups.publisher_public_key', 'base64:' . base64_encode(sodium_crypto_sign_publickey($keys)));
+    $this->task->is_system = false;
+    $this->task->save();
+    $this->task->device()->sync([$this->device->id]);
+    $service = app(ExternalBackupGrantAuthorization::class);
+    $run = $this->run;
+    $snapshot = $run->fresh()->getRawOriginal();
+    $second = ExternalBackupCheckRun::create([
+        'rule_id' => $this->rule->id,
+        'device_id' => $this->device->id,
+        'scheduled_at_utc' => $this->instant->subMinutes(2),
+        'deadline_at_utc' => $this->instant->addMinute(),
+        'status' => 'pending',
+    ]);
+    $first = ['run' => $run->id, 'rule' => $this->rule->id, 'device' => $this->device->id, 'admitted' => false];
+    expect($service->next($this->device->id, $this->rule->id))->toBe($first);
+    expect($service->next($this->device->id + 1, $this->rule->id))->toBe(['run' => null]);
+    expect(fn () => $service->next($this->device->id, $this->rule->id + 1))->toThrow(DomainException::class);
+    $this->task->device()->detach();
+    expect(fn () => $service->next($this->device->id, $this->rule->id))->toThrow(DomainException::class);
+    $this->task->device()->sync([$this->device->id]);
+    config()->set('external-backups.trusted_delivery_required', false);
+    expect(fn () => $service->next($this->device->id, $this->rule->id))->toThrow(DomainException::class);
+    config()->set('external-backups.trusted_delivery_required', true);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(DB::table('external_backup_delivery_admissions')->count())->toBe(0);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+
+    app(ExternalBackupDeliveryAdmission::class)->register(
+        $second->id, $this->device->id, $this->rule->id, $this->instant->subMinutes(2),
+        $this->instant->addMinute(), str_repeat('9', 32), basename($this->file), $this->descriptorEvidence
+    );
+    expect($service->next($this->device->id, $this->rule->id))->toBe([
+        'run' => $second->id, 'rule' => $this->rule->id, 'device' => $this->device->id, 'admitted' => true,
+    ]);
+    CarbonImmutable::setTestNow($this->instant->addMinute());
+    expect($service->next($this->device->id, $this->rule->id))->toBe(['run' => null]);
+    expect($run->fresh()->getRawOriginal())->toBe($snapshot);
+    expect(ExternalBackupFileReceipt::count())->toBe(0);
+});
+
 test('F02 local grant scope requires an actual eligible pending occurrence and its authenticated device', function () {
     config()->set('external-backups.trusted_delivery_required', true);
     $keys = sodium_crypto_sign_keypair();

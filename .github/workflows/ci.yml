@@ -605,6 +605,7 @@ jobs:
           test -z "$(ls -A "$inbox")"
           run_sftp_probe 11 12 0 0 1 true | tee "$RUNNER_TEMP/f02-managed-receipt.log"
           grep -Fxq 'F02_MANAGED_SFTP_GRANT_ADMISSION_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
+          grep -Fxq 'F02_MANAGED_SCHEDULER_DISCOVERY_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
           grep -Fxq 'F02_MANAGED_SFTP_HORIZON_EXACT_RECEIPT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
           grep -Fxq 'F02_SCHEDULED_RECEIPT_CLEANUP_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-managed-receipt.log"
           sudo find "$inbox" -xdev -mindepth 1 -maxdepth 2 -delete

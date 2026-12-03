@@ -19,6 +19,48 @@ final class ExternalBackupGrantAuthorization
         private readonly ExternalBackupFilenameMatcher $matcher
     ) {}
 
+    /**
+     * Read-only hint for an explicitly enrolled device/rule. Do not select
+     * another occurrence while an admitted one still awaits its receipt.
+     *
+     * @return array{run: null}|array{run: int, rule: int, device: int, admitted: bool}
+     */
+    public function next(int $deviceId, int $ruleId): array
+    {
+        if (! $this->activation->available() || ! ExternalBackupOperationalPolicy::trustedConfigured()
+            || $deviceId < 1 || $ruleId < 1) {
+            throw new DomainException('F02 managed occurrence discovery unavailable.');
+        }
+
+        $now = CarbonImmutable::now('UTC')->startOfSecond()->format('Y-m-d H:i:s');
+        $run = ExternalBackupCheckRun::query()->where('device_id', $deviceId)
+            ->where('status', 'pending')->where('scheduled_at_utc', '<=', $now)
+            ->where('deadline_at_utc', '>', $now)
+            // An already admitted delivery takes priority, even if catch-up
+            // has since recovered an earlier UTC slot. Otherwise use reservation
+            // order so later recovered slots do not displace an issued grant.
+            ->orderByRaw('CASE WHEN EXISTS (SELECT 1 FROM external_backup_delivery_admissions WHERE external_backup_delivery_admissions.check_run_id = external_backup_check_runs.id) THEN 0 ELSE 1 END')
+            ->orderBy('id')->with('rule.task')->first();
+
+        if ($run === null) {
+            return ['run' => null];
+        }
+
+        $rule = $run->rule;
+        $task = $rule?->task;
+        if ((int) $run->rule_id !== $ruleId || $rule === null || (int) $rule->device_id !== $deviceId
+            || $rule->enabled !== true || $task === null || $task->is_paused || $task->is_system
+            || $task->task_command !== 'rconfig:check-external-backup'
+            || $task->device()->pluck('devices.id')->map(static fn ($id): int => (int) $id)->all() !== [$deviceId]
+            || $run->receipt()->exists()) {
+            throw new DomainException('F02 oldest pending occurrence does not match enrolled rule.');
+        }
+
+        $admitted = DB::table('external_backup_delivery_admissions')->where('check_run_id', $run->id)->exists();
+
+        return ['run' => (int) $run->id, 'rule' => $ruleId, 'device' => $deviceId, 'admitted' => $admitted];
+    }
+
     /** @return array{version: int, run: int, rule: int, device: int, start: int, deadline: int, filename: string, max_bytes: int} */
     public function authorize(int $runId, int $authenticatedDevice, string $filename): array
     {
