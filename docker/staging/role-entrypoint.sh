@@ -94,9 +94,8 @@ else
     require_exact_line 'RCONFIG_F02_QUEUE_ENABLED=false'
 fi
 
-# Optional custom gates were added after the original provisioner. An absent
-# key retains the reviewed disabled default; a present key must be literal
-# false in the file and in any ambient environment override.
+# Baseline remains entirely dormant. Only the explicit managed staging
+# profile requires the five strict F02 gates; all notification gates stay off.
 for key in \
     RCONFIG_F02_RUNTIME_ENABLED \
     RCONFIG_F02_QUEUE_ENABLED \
@@ -171,6 +170,9 @@ if [ "$managed" = true ]; then
     }
 
     readonly_mount / || fail 'managed container root must be read-only'
+    for socket in /run/docker.sock /var/run/docker.sock; do
+        [ ! -e "$socket" ] && [ ! -L "$socket" ] || fail 'managed role cannot access Docker socket'
+    done
     [ "$(stat -c '%u:%g:%a' "$env_file")" = '0:33:640' ] || fail 'managed dotenv ownership/mode invalid'
     readonly_mount "$env_file" || fail 'managed dotenv must be an explicit read-only mount'
     [ -f "$approval" ] && [ ! -L "$approval" ] || fail 'managed staging approval missing'
@@ -210,7 +212,7 @@ require_pattern '^DB_PASSWORD=[[:xdigit:]]{64}$' 'DB_PASSWORD'
 require_pattern '^REDIS_PASSWORD=[[:xdigit:]]{64}$' 'REDIS_PASSWORD'
 
 # Docker-supplied environment overrides win over Dotenv. Fail closed if they
-# could contradict the on-disk synthetic-only, F02-disabled contract.
+# could contradict the reviewed synthetic-only role contract.
 [ -z "${APP_KEY:-}" ] || fail 'APP_KEY environment override forbidden'
 [ -z "${DB_PASSWORD:-}" ] || fail 'DB_PASSWORD environment override forbidden'
 [ -z "${REDIS_PASSWORD:-}" ] || fail 'REDIS_PASSWORD environment override forbidden'

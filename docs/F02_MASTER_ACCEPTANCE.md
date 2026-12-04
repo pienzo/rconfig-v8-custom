@@ -184,3 +184,8 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### XFS kernel quota verification candidate (#375)
 
 #386 accepted 7/7, merged `2aad35fb32c5f0a7e9bef40b2acded902c7ee260`. Native read-only XFS quota probe via quotactl_fd requires actual accounting and enforcement, queries non-root own identity through protected descriptor without CAP_SYS_ADMIN. Root-owned exact quota policy, sender/publisher hard byte/inode checks and headroom before unattended grant/publication. Native compile and refusal paths in CI, simulated positive kernel snapshot in real SFTP fixture; actual XFS storage, quota sizing and enforcement not yet approved or tested. Retention separate approval and consistent restore preserving historical identity ledger; no automatic deletion. No VM/storage/default enable changes. Exact-head CI required.
+
+
+### Explicit managed staging role and acceptance candidate (#375)
+
+#387 accepted 7/7, merged `5bb8e2ce723ae500c80ec9282af07a9fd27695c6`. Native quota compilation/refusal and simulated positive quotas passed, actual enforcement remains untested. Baseline launcher explicitly forbids strict F02 flags; candidate opt-in managed-check/managed requires separate protected approval, actual read-only root/dotenv/intake worker-only, strict F02 config and disabled provider/catch-up gates. Default unchanged, hosted Docker mount preflight not actual managed role startup. [M0–M6 staged acceptance](F02_MANAGED_STAGING_ACCEPTANCE.md) defines remaining requirements and operator approvals, including target OS, real quotas, controller/timer/sender, independent restore and F01–F04/G1–G6. No new deployment or production approval. Exact-head CI required.

@@ -6,8 +6,12 @@ test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${GITHUB_ACTIONS:-}" = true
 image=rconfig-custom-ci:smoke
 fixture=$(mktemp -d "$RUNNER_TEMP/f02-managed-role.XXXXXXXX")
-trap 'sudo rm -rf -- "$fixture"' EXIT
-mkdir "$fixture/published" "$fixture/nested"
+cleanup() {
+    sudo rm -f -- "$fixture/env" "$fixture/env-bad" "$fixture/approval" "$fixture/bootstrap"
+    sudo rmdir -- "$fixture/published/nested" "$fixture/published" "$fixture/nested" "$fixture"
+}
+trap cleanup EXIT
+mkdir -p "$fixture/published/nested" "$fixture/nested"
 printf 'staging-bootstrap-v1\n' > "$fixture/bootstrap"
 printf 'managed-synthetic-reviewed-v1\n' > "$fixture/approval"
 {
@@ -38,7 +42,7 @@ sudo chmod 0750 "$fixture/published"
 sudo chown 0:0 "$fixture/approval" "$fixture/bootstrap"
 sudo chmod 0444 "$fixture/approval" "$fixture/bootstrap"
 
-base=(docker run --rm --network none --read-only --security-opt no-new-privileges
+base=(timeout 30 docker run --rm --network none --read-only --security-opt no-new-privileges
       --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
       --entrypoint /usr/local/bin/staging-role-entrypoint.sh
       --mount "type=bind,source=$fixture/bootstrap,target=/var/www/html/rconfig/storage/.staging-bootstrap-complete,readonly")
@@ -63,6 +67,9 @@ for role in app scheduler; do
 done
 "${base[@]}" "${env_mount[@]}" "${approve[@]}" "${reader[@]}" "$image" horizon --managed-check
 refuse "${base[@]}" "${env_mount[@]}" "${reader[@]}" "$image" horizon --managed-check
+refuse "${base[@]}" "${env_mount[@]}" "${reader[@]}" \
+    --mount "type=bind,source=$fixture/approval,target=/run/secrets/staging_f02_managed_approval" \
+    "$image" horizon --managed-check
 refuse "${base[@]}" "${env_mount[@]}" "${approve[@]}" "$image" horizon --managed-check
 refuse "${base[@]}" "${env_mount[@]}" "${approve[@]}" \
     --mount "type=bind,source=$fixture/published,target=/run/rconfig-f02/published" \
