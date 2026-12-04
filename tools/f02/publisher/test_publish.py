@@ -422,6 +422,34 @@ class PublisherTest(unittest.TestCase):
         mount_check = patch.object(controller, "dedicated_storage", return_value=True)
         mount_check.start()
         self.addCleanup(mount_check.stop)
+        # Real positive quota enforcement requires an approved XFS volume.
+        # The hosted fixture has no privileged block-device/mount access.
+        quota_config = root / "quota.json"
+        quota_policy = {"version": 1, "publisher": {"hard_bytes": 64 * 1024 * 1024, "hard_inodes": 1024},
+                        "devices": [{"device": device, "hard_bytes": 32 * 1024 * 1024, "hard_inodes": 512}
+                                    for _, device, _ in principals]}
+        self.write(quota_config, json.dumps(quota_policy).encode(), 0, 0, 0o600)
+        quota_state = {
+            2101: {"hard_bytes": 32 * 1024 * 1024, "used_bytes": 0, "hard_inodes": 512, "used_inodes": 1},
+            publisher: {"hard_bytes": 64 * 1024 * 1024, "used_bytes": 0, "hard_inodes": 1024, "used_inodes": 1},
+        }
+        def query_quota(fd, uid, gid):
+            self.assertEqual(os.fstat(fd).st_dev, root.stat().st_dev)
+            self.assertEqual(uid, gid)
+            return dict(quota_state[uid])
+
+        kernel_check = patch.object(controller, "quota_snapshot", side_effect=query_quota)
+        kernel_check.start()
+        self.addCleanup(kernel_check.stop)
+        quota_state[2101]["hard_inodes"] = 0
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        quota_state[2101]["hard_inodes"] = 512
+        quota_state[2101]["used_bytes"] = quota_state[2101]["hard_bytes"]
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        quota_state[2101]["used_bytes"] = 0
+        self.assertFalse(list((root / "grants").iterdir()))
         storage_config.write_text(json.dumps(dict(storage_policy, minimum_free_bytes=9223372036854775807)))
         with self.assertRaises(Refused):
             controller.timer_tick(str(root), reader, 123)
@@ -557,6 +585,13 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual((root / "grants/30.json").stat().st_ino, grant_inode)
             self.assertEqual(admissions, [])
             self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
+            quota_state[publisher]["used_inodes"] = quota_state[publisher]["hard_inodes"]
+            with self.assertRaises(Refused):
+                controller.timer_tick(str(root), reader, 123)
+            self.assertEqual((root / "grants/30.json").stat().st_ino, grant_inode)
+            self.assertEqual(admissions, [])
+            self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
+            quota_state[publisher]["used_inodes"] = 1
             self.assertEqual(controller.timer_tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
             self.assertEqual(len(admissions), 1)
             active_selection['admitted'] = True
@@ -578,6 +613,23 @@ class PublisherTest(unittest.TestCase):
                 active.communicate(timeout=5)
             listener.terminate()
             listener.wait(timeout=5)
+
+    def test_native_quota_probe_refuses_unapproved_filesystem_and_root(self):
+        binary = self.root / "f02-quota-probe"
+        subprocess.run(["/usr/bin/cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        str(SCRIPT.with_name("quota_probe.c")), "-o", str(binary)],
+                       check=True, capture_output=True, timeout=15)
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for uid in (0, UPLOADER):
+                result = subprocess.run([str(binary), str(fd)], user=uid, group=uid,
+                                        extra_groups=[], pass_fds=(fd,), capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+            self.assertEqual(subprocess.run([str(binary), "-1"], capture_output=True,
+                                            timeout=5).returncode, 1)
+        finally:
+            os.close(fd)
 
     def test_delivery_refusal_recovery_and_same_content(self):
         first = self.grant(1, "first.cfg")
