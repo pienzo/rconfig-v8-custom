@@ -162,7 +162,9 @@ def authorized_grant(path, reader, run, device, filename, expected_rule=None, ca
             # New grant: budget both incoming bytes and a private copy. An
             # immutable existing grant may already have consumed upload space.
             new_grant = not exists(grants, str(run) + ".json")
-            capacity_check(2 * scope["max_bytes"] if new_grant else 0)
+            capacity_check(2 * scope["max_bytes"] if new_grant else 0,
+                           upload=scope["max_bytes"] if new_grant else 0,
+                           publication=scope["max_bytes"] if new_grant else 0)
         response = issue(path, selected["uploader_uid"], scope)
         private_delivery(path, response, groups[device])
 
@@ -182,7 +184,7 @@ def publish_and_admit(path, reader, run, capacity_check=None):
         window(grant)
         if capacity_check is not None:
             # Conservative even for a recovery with a persisted private copy.
-            capacity_check(grant["max_bytes"])
+            capacity_check(grant["max_bytes"], publication=grant["max_bytes"])
         proof = command(["/usr/bin/python3", "-E", "-s", "-B",
                          str(Path(__file__).with_name("publish.py").resolve()), path, str(run)],
                         timeout=120, user=config["publisher_uid"], group=config["publisher_gid"],
@@ -237,10 +239,71 @@ def dedicated_storage(root):
         return os.fstat(root).st_dev != os.fstat(parent).st_dev
 
 
-def storage_guard(path, device, extra_bytes=0):
+def quota_snapshot(root, uid, gid):
+    require(type(uid) is int and uid > 0 and type(gid) is int and gid > 0)
+    binary = Path(__file__).absolute().with_name("f02-quota-probe")
+    require(binary.resolve(strict=True) == binary)
+    st = binary.stat()
+    require(st.st_uid == 0 and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o6022
+            and st.st_mode & 0o111 == 0o111)
+    for parent in binary.parents:
+        st = parent.stat()
+        require(st.st_uid == 0 and stat.S_ISDIR(st.st_mode) and not st.st_mode & 0o022)
+    # Pass only the protected volume descriptor; query as the quota subject,
+    # never as a privileged quota administrator. No CAP_SYS_ADMIN required.
+    data = command([str(binary), str(root)], timeout=5, user=uid, group=gid,
+                   extra_groups=[], pass_fds=(root,))
+    return json_line(data)
+
+
+def quota_limits(value):
+    require(type(value) is dict and set(value) == {"hard_bytes", "hard_inodes"})
+    require(type(value["hard_bytes"]) is int and 1024 <= value["hard_bytes"] <= 9223372036854775807
+            and value["hard_bytes"] % 1024 == 0
+            and type(value["hard_inodes"]) is int and 1 <= value["hard_inodes"] <= 9223372036854775807)
+
+
+def quota_guard(root, config, devices, device, upload, publication):
+    policy = decode(bounded_read(root, "quota.json", 131072, 0, 0o600))
+    require(set(policy) == {"version", "publisher", "devices"}
+            and type(policy["version"]) is int and policy["version"] == 1
+            and type(policy["devices"]) is list and 0 < len(policy["devices"]) <= 1000)
+    quota_limits(policy["publisher"])
+    limits = {}
+    for entry in policy["devices"]:
+        require(type(entry) is dict and set(entry) == {"device", "hard_bytes", "hard_inodes"}
+                and type(entry["device"]) is int and entry["device"] in devices
+                and entry["device"] not in limits)
+        limits[entry["device"]] = {k: entry[k] for k in ("hard_bytes", "hard_inodes")}
+        quota_limits(limits[entry["device"]])
+    require(set(limits) == set(devices) and device in limits)
+    sender = devices[device]["uploader_uid"]
+    publisher = config["publisher_uid"]
+    # Aggregate publisher cap covers private copies, published files and
+    # claims. Sender cap covers all files/inodes charged to its dedicated UID.
+    subjects = [(sender, pwd.getpwuid(sender).pw_gid, limits[device], upload),
+                (publisher, config["publisher_gid"], policy["publisher"], publication)]
+    for uid, gid, expected, extra in subjects:
+        actual = quota_snapshot(root, uid, gid)
+        require(type(actual) is dict
+                and set(actual) == {"hard_bytes", "used_bytes", "hard_inodes", "used_inodes"}
+                and all(type(value) is int and 0 <= value <= 9223372036854775807
+                        for value in actual.values()))
+        require(all(actual[k] == expected[k] for k in ("hard_bytes", "hard_inodes")))
+        if extra:
+            # One file plus manifest/claim overhead. Soft quota/grace,
+            # filesystem metadata and races may cause earlier refusal.
+            require(actual["hard_bytes"] - actual["used_bytes"] >= extra + 16384
+                    and actual["hard_inodes"] - actual["used_inodes"] >= 4)
+
+
+def storage_guard(path, device, extra_bytes=0, upload=0, publication=0):
     """Read-only admission headroom guard, never a hard quota or cleanup."""
     require(os.geteuid() == 0 and type(device) is int and device > 0
-            and type(extra_bytes) is int and 0 <= extra_bytes <= 2 * MAX_FILE)
+            and type(extra_bytes) is int and 0 <= extra_bytes <= 2 * MAX_FILE
+            and type(upload) is int and 0 <= upload <= MAX_FILE
+            and type(publication) is int and 0 <= publication <= MAX_FILE
+            and upload + publication == extra_bytes)
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)
         policy = decode(bounded_read(root, "storage.json", MAX_RECORD, 0, 0o600))
@@ -274,6 +337,7 @@ def storage_guard(path, device, extra_bytes=0):
                 and not usage.f_flag & os.ST_RDONLY
                 and usage.f_bavail * usage.f_frsize >= policy["minimum_free_bytes"] + extra_bytes
                 and usage.f_favail >= policy["minimum_free_inodes"] + 8)
+        quota_guard(root, config, devices, device, upload, publication)
 
 
 def tick(path, reader, device, unattended=False):
@@ -294,8 +358,8 @@ def tick(path, reader, device, unattended=False):
         fcntl.flock(jail, fcntl.LOCK_EX | fcntl.LOCK_NB)
         capacity_check = None
         if unattended:
-            def capacity_check(extra):
-                storage_guard(path, device, extra)
+            def capacity_check(extra, upload=0, publication=0):
+                storage_guard(path, device, extra, upload, publication)
 
             capacity_check(0)
         rule = entry["rule"]
@@ -354,6 +418,15 @@ def main():
         with contextlib.ExitStack() as stack:
             root = root_fd(stack, path)
             config = decode(bounded_read(root, "controller.json", MAX_RECORD, 0, 0o600))
+        if operation == "storage-check" and len(sys.argv) == 4:
+            with contextlib.ExitStack() as stack:
+                root = root_fd(stack, path)
+                grants = directory(stack, root, "grants", owner=0)
+                bindings, devices = load_bindings(root, grants)
+                identities(bindings, devices)
+            storage_guard(path, run)
+            print("F02 storage and kernel quota preflight passed (no backup SUCCESS).")
+            return 0
         reader = DockerReader(path, config)
         if operation == "grant" and len(sys.argv) == 6:
             authorized_grant(path, reader, run, positive(sys.argv[4]), sys.argv[5])
