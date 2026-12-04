@@ -1,5 +1,6 @@
 # Test fixture only; never deploy this image.
-FROM debian:bookworm-slim
+ARG DEBIAN_SUITE=bookworm
+FROM debian:${DEBIAN_SUITE}-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-server openssh-client openssl python3 gcc libc6-dev libssl-dev procps util-linux passwd \
     && rm -rf /var/lib/apt/lists/*
