@@ -20,6 +20,7 @@ on:
       - 'package-lock.json'
       - 'vite.config.*'
       - 'tests/staging/integration/image-smoke.php'
+      - 'tests/staging/integration/managed-role-preflight.sh'
       - '.github/workflows/custom-docker-smoke.yml'
   workflow_dispatch:
 
@@ -62,3 +63,6 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
             --entrypoint php rconfig-custom-ci:smoke \
             < tests/staging/integration/image-smoke.php
+
+      - name: Explicit managed staging role approval and real read-only mounts
+        run: bash tests/staging/integration/managed-role-preflight.sh
