@@ -419,6 +419,11 @@ def main():
             root = root_fd(stack, path)
             config = decode(bounded_read(root, "controller.json", MAX_RECORD, 0, 0o600))
         if operation == "storage-check" and len(sys.argv) == 4:
+            with contextlib.ExitStack() as stack:
+                root = root_fd(stack, path)
+                grants = directory(stack, root, "grants", owner=0)
+                bindings, devices = load_bindings(root, grants)
+                identities(bindings, devices)
             storage_guard(path, run)
             print("F02 storage and kernel quota preflight passed (no backup SUCCESS).")
             return 0

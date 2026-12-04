@@ -425,6 +425,8 @@ class PublisherTest(unittest.TestCase):
         # Real positive quota enforcement requires an approved XFS volume.
         # The hosted fixture has no privileged block-device/mount access.
         quota_config = root / "quota.json"
+        with self.assertRaises(FileNotFoundError):
+            controller.timer_tick(str(root), reader, 123)
         quota_policy = {"version": 1, "publisher": {"hard_bytes": 64 * 1024 * 1024, "hard_inodes": 1024},
                         "devices": [{"device": device, "hard_bytes": 32 * 1024 * 1024, "hard_inodes": 512}
                                     for _, device, _ in principals]}
@@ -445,6 +447,10 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaises(Refused):
             controller.timer_tick(str(root), reader, 123)
         quota_state[2101]["hard_inodes"] = 512
+        quota_state[2101]["hard_bytes"] *= 2
+        with self.assertRaises(Refused):
+            controller.timer_tick(str(root), reader, 123)
+        quota_state[2101]["hard_bytes"] //= 2
         quota_state[2101]["used_bytes"] = quota_state[2101]["hard_bytes"]
         with self.assertRaises(Refused):
             controller.timer_tick(str(root), reader, 123)
@@ -592,6 +598,9 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(admissions, [])
             self.assertFalse((root / "published/123/provisioned-30.cfg").exists())
             quota_state[publisher]["used_inodes"] = 1
+            # A complete upload may use the sender's entire quota. Its
+            # publication consumes publisher quota, not more sender quota.
+            quota_state[2101]["used_bytes"] = quota_state[2101]["hard_bytes"]
             self.assertEqual(controller.timer_tick(str(root), reader, 123), "admitted (not backup SUCCESS)")
             self.assertEqual(len(admissions), 1)
             active_selection['admitted'] = True
@@ -619,6 +628,8 @@ class PublisherTest(unittest.TestCase):
         subprocess.run(["/usr/bin/cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                         str(SCRIPT.with_name("quota_probe.c")), "-o", str(binary)],
                        check=True, capture_output=True, timeout=15)
+        # Earlier issuer tests intentionally tighten the process umask.
+        binary.chmod(0o755)
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             for uid in (0, UPLOADER):
