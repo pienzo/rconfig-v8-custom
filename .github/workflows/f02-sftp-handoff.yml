@@ -149,3 +149,31 @@ jobs:
           grep -Fxq 'F02_SFTP_RECOVERY_IDEMPOTENT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-recovery.log"
           grep -Fxq 'F02_SFTP_NATIVE_DESCRIPTOR_OK (NO_BACKUP_SUCCESS)' "$RUNNER_TEMP/f02-sftp-recovery.log"
           grep -Fxq 'F02_SFTP_MANIFEST_LIVE_LISTENER_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/f02-sftp-recovery.log"
+
+  managed-sftp-trixie:
+    name: Managed SFTP publisher and provisioner (Debian 13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build disposable Debian 13 test image
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          context="$(mktemp -d "$RUNNER_TEMP/f02-trixie-context.XXXXXXXX")"
+          trap 'rm -f -- "$context/Dockerfile" "$context/run.sh" "$context/handoff.py" "$context/f02_safe_digest.c"; rmdir -- "$context"' EXIT
+          cp tests/staging/f02-sftp/{Dockerfile,run.sh,handoff.py} "$context/"
+          cp tools/f02/linux/f02_safe_digest.c "$context/"
+          docker build --build-arg DEBIAN_SUITE=trixie -t rconfig-f02-sftp-trixie-ci "$context"
+      - name: Real Debian 13 managed publisher and provisioner
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          docker run --rm --network none --entrypoint sh rconfig-f02-sftp-trixie-ci -ec 'grep -Fxq ID=debian /etc/os-release; grep -Fxq '\''VERSION_ID="13"'\'' /etc/os-release; dpkg-query -W openssh-server openssh-sftp-server python3 libc6'
+          timeout 150 docker run --rm --init --network none --security-opt no-new-privileges \
+            --env F02_PUBLISHER_DISPOSABLE=1 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tools/f02/publisher,target=/publisher,readonly" \
+            --entrypoint python3 rconfig-f02-sftp-trixie-ci /publisher/test_publish.py

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Offline, fresh-layout provisioning for the Debian 12 managed SFTP profile.
+"""Offline, fresh-layout provisioning for the Debian 12/13 managed SFTP candidate profile.
 
 Root operator only, after approval of accounts, keys and network. No useradd,
 key generation, service start, firewall change, replacement or cleanup.
@@ -111,6 +111,14 @@ def sender_key(data):
     return b"ssh-ed25519 " + match[1] + b"\n"
 
 
+def require_supported_os(os_release):
+    # Explicit allowlist, not a generic Linux or Debian-derived profile.
+    lines = os_release.splitlines()
+    require([line for line in lines if line.startswith("ID=")] == ["ID=debian"]
+            and [line for line in lines if line.startswith("VERSION_ID=")] in
+            [['VERSION_ID="12"'], ['VERSION_ID="13"']])
+
+
 def provision(path, listen, port):
     require(os.geteuid() == 0 and re.fullmatch(r"/[A-Za-z0-9_./-]+", path)
             and os.path.normpath(path) == path and path != "/")
@@ -118,8 +126,7 @@ def provision(path, listen, port):
     require(not address.is_unspecified and not address.is_multicast and "%" not in listen
             and type(port) is int and 1024 <= port <= 65535)
     os.umask(0o077)
-    require('ID=debian' in Path("/etc/os-release").read_text().splitlines()
-            and 'VERSION_ID="12"' in Path("/etc/os-release").read_text().splitlines())
+    require_supported_os(Path("/etc/os-release").read_text())
     root_path = Path(path)
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)

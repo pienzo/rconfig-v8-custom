@@ -312,6 +312,16 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaises(Refused):
             reader("unapproved-command", private)
 
+    def test_provision_distribution_allowlist(self):
+        for version in ('12', '13'):
+            provision.require_supported_os(f'ID=debian\nVERSION_ID="{version}"\n')
+        for content in ('ID=ubuntu\nVERSION_ID="13"', 'ID=debian\nVERSION_ID="11"',
+                        'ID=debian\nVERSION_ID="14"', 'ID=debian',
+                        'ID=debian\nID=ubuntu\nVERSION_ID="13"',
+                        'ID=debian\nVERSION_ID="12"\nVERSION_ID="13"'):
+            with self.subTest(content=content), self.assertRaises(Refused):
+                provision.require_supported_os(content)
+
     def test_provisioned_jails_with_real_sftp_grants_and_session_lock(self):
         # Fresh layout, separate actual Unix accounts; never a host listener.
         root = self.make_dir("provisioned-fixture", 0, 0, 0o755)
