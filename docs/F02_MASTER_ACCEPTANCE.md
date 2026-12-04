@@ -189,3 +189,8 @@ Operational boundary: leave `RCONFIG_F02_CATCHUP_ENABLED=false` and `RCONFIG_F02
 ### Explicit managed staging role and acceptance candidate (#375)
 
 #387 accepted 7/7, merged `5bb8e2ce723ae500c80ec9282af07a9fd27695c6`. Native quota compilation/refusal and simulated positive quotas passed, actual enforcement remains untested. Baseline launcher explicitly forbids strict F02 flags; candidate opt-in managed-check/managed requires separate protected approval, actual read-only root/dotenv/intake worker-only, strict F02 config and disabled provider/catch-up gates. Default unchanged, hosted Docker mount preflight not actual managed role startup. [M0–M6 staged acceptance](F02_MANAGED_STAGING_ACCEPTANCE.md) defines remaining requirements and operator approvals, including target OS, real quotas, controller/timer/sender, independent restore and F01–F04/G1–G6. No new deployment or production approval. Exact-head CI required.
+
+
+### Managed staging preflight accepted; operator M0 next (#375)
+
+#388 accepted 22/22 across 13 workflows, merged `25ede2517d86da6771ece76f677ebfe33c13b85f` with identical tested tree. Job 145001460523 verified all three role preflights and actual read-only mount/approval rejection controls, marker `F02_MANAGED_ROLE_MOUNTS_AND_APPROVAL_OK (NO_SERVICE_START)`. Baseline preflight and regressions passed. Next M0 operator read-only inventory; no installed managed launch, live XFS quota, sender/timer/restore or independent review yet. Preserve previous suspended synthetic Local Presence baseline (eight LP flags ON, strict/provider/catch-up gates OFF); actual state needs recheck. No deployment approval.
