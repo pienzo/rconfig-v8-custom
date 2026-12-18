@@ -5,8 +5,8 @@ ConditionPathExists=/var/lib/rconfig-f02/timer-enabled/%i
 
 [Service]
 Type=oneshot
-User=root
-Group=root
+# Use the system manager's default root identity: explicit User/Group lost
+# effective CAP_SETUID on the tested Debian 13 host. Retain the bounded set.
 UMask=0077
 WorkingDirectory=/
 ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/rconfig-f02/controller.py /var/lib/rconfig-f02 timer-tick %i
