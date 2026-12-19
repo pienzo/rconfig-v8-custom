@@ -16,19 +16,25 @@ final class WhatsAppBackupTemplateParameters
         'backup.timestamp', 'event.id',
     ];
 
+    public static function eventSuffix(string $event): string
+    {
+        return match ($event) {
+            'backup.success' => 'success',
+            'backup.failed' => 'failed',
+            'presence.present' => 'presence_present',
+            'presence.absent' => 'presence_absent',
+            'presence.error' => 'presence_error',
+            default => throw new InvalidArgumentException('Unsupported WhatsApp backup event.'),
+        };
+    }
+
     /**
      * @param  array<string, scalar|null>  $values
      * @return list<string>
      */
     public function render(string $event, array $values): array
     {
-        if (! in_array($event, BackupMessageTemplateRenderer::EVENTS, true)) {
-            throw new InvalidArgumentException('Unsupported WhatsApp backup event.');
-        }
-
-        $mapping = config($event === 'backup.success'
-            ? 'rconfig-whatsapp.body_fields_success'
-            : 'rconfig-whatsapp.body_fields_failed');
+        $mapping = config('rconfig-whatsapp.body_fields_' . self::eventSuffix($event));
 
         if (! is_string($mapping)) {
             throw new RuntimeException('Invalid WhatsApp approved-template mapping.');

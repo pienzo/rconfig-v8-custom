@@ -16,10 +16,10 @@ afterEach(function () {
     $this->rollBackTransaction();
 });
 
-test('F04 lists four defaults and supports save, synthetic preview and reset', function () {
+test('F04 lists backup and local presence defaults and supports save, synthetic preview and reset', function () {
     $this->getJson('/api/settings/notification-templates')->assertOk()
         ->assertJsonPath('delivery_connected', false)
-        ->assertJsonCount(4, 'templates')
+        ->assertJsonCount(10, 'templates')
         ->assertJsonCount(12, 'variables');
 
     $this->putJson('/api/settings/notification-templates/email/backup.success', [
@@ -129,4 +129,22 @@ test('F04 email test refuses non-admin and rejects invalid event without sending
         'event_type' => 'backup.failed',
     ])->assertForbidden();
     Notification::assertNothingSent();
+});
+
+test('presence template is distinct and preview uses observation evidence only', function () {
+    $url = '/api/settings/notification-templates';
+    $this->putJson($url . '/telegram/presence.present', [
+        'title' => 'Presenza {{backup.status}}',
+        'body' => '{{backup.source}} {{event.id}} {{backup.filename}}',
+    ])->assertOk();
+    $this->postJson($url . '/preview', [
+        'channel' => 'telegram',
+        'event_type' => 'presence.present',
+        'title' => 'Presenza {{backup.status}}',
+        'body' => '{{backup.source}} {{event.id}} {{backup.filename}}',
+    ])->assertOk()
+        ->assertJsonPath('preview.title', 'Presenza PRESENT')
+        ->assertJsonPath('preview.body', 'local-presence local-presence:42 —')
+        ->assertJsonPath('sent', false);
+    $this->deleteJson($url . '/telegram/presence.present')->assertOk();
 });

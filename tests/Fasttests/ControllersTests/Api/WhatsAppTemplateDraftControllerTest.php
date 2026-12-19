@@ -22,7 +22,7 @@ test('WhatsApp draft editor compiles positional text and saves only an unapprove
         'body' => 'Esito {{backup.status}} per {{device.name}}.',
     ];
 
-    $this->getJson($url)->assertOk()->assertJsonCount(2, 'drafts');
+    $this->getJson($url)->assertOk()->assertJsonCount(5, 'drafts');
     $this->postJson($url . '/preview', $payload)->assertOk()
         ->assertJsonPath('draft.provider_body', 'Esito {{1}} per {{2}}.')
         ->assertJsonPath('draft.fields', ['backup.status', 'device.name'])
@@ -59,5 +59,17 @@ test('WhatsApp draft endpoints refuse non administrators', function () {
     $this->getJson($url)->assertForbidden();
     $this->postJson($url . '/preview', [])->assertForbidden();
     $this->putJson($url, [])->assertForbidden();
+    Http::assertNothingSent();
+});
+
+test('presence drafts are separately compilable without claiming success or sending', function () {
+    $this->postJson('/api/settings/whatsapp-template-drafts/preview', [
+        'event_type' => 'presence.error',
+        'title' => 'Controllo presenza',
+        'body' => 'Presenza {{backup.status}} — {{backup.source}}',
+    ])->assertOk()
+        ->assertJsonPath('draft.preview', 'Presenza ERROR — local-presence')
+        ->assertJsonPath('draft.provider_body', 'Presenza {{1}} — {{2}}')
+        ->assertJsonPath('approved', false);
     Http::assertNothingSent();
 });

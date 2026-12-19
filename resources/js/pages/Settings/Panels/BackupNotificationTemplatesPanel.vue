@@ -6,6 +6,13 @@ import WhatsAppTemplateDraftsPanel from "./WhatsAppTemplateDraftsPanel.vue";
 const templates = ref([]);
 const variables = ref([]);
 const key = ref("email:backup.success");
+const eventLabels = {
+    "backup.success": "Backup riuscito",
+    "backup.failed": "Backup fallito",
+    "presence.present": "Presenza file: presente",
+    "presence.absent": "Presenza file: assente",
+    "presence.error": "Presenza file: errore di controllo",
+};
 const title = ref("");
 const body = ref("");
 const preview = ref(null);
@@ -137,7 +144,7 @@ onMounted(load);
             <select v-model="key" class="mt-1 block w-full rounded border bg-background p-2" @change="selectTemplate">
                 <option v-for="item in templates" :key="item.channel + ':' + item.event_type" :value="item.channel + ':' + item.event_type">
                     {{ item.channel === "email" ? "Email" : "Telegram" }} —
-                    {{ item.event_type === "backup.success" ? "Backup riuscito" : "Backup fallito" }}
+                    {{ eventLabels[item.event_type] ?? item.event_type }}
                     {{ item.customized ? "(personalizzato)" : "" }}
                 </option>
             </select>

@@ -13,7 +13,7 @@ final class WhatsAppTemplateDraftRenderer
      */
     public function compile(string $title, string $body, string $event): array
     {
-        if (! in_array($event, BackupMessageTemplateRenderer::EVENTS, true)
+        if (! in_array($event, BackupMessageTemplateRenderer::TEMPLATE_EVENTS, true)
             || trim($title) === '' || mb_strlen($title) > 60
             || trim($body) === '' || mb_strlen($body) > 1024
             || preg_match('//u', $title) !== 1 || preg_match('//u', $body) !== 1
@@ -26,8 +26,7 @@ final class WhatsAppTemplateDraftRenderer
         $fields = [];
         $samples = [];
         $renderer = new BackupMessageTemplateRenderer;
-        $synthetic = $renderer->syntheticPreviewValues();
-        $synthetic['backup.status'] = $event === 'backup.success' ? 'SUCCESS' : 'FAILED';
+        $synthetic = $renderer->syntheticPreviewValues($event);
         $provider = preg_replace_callback($pattern, static function (array $match) use (&$fields, &$samples, $synthetic): string {
             if (! in_array($match[1], WhatsAppBackupTemplateParameters::FIELDS, true) || count($fields) >= 8) {
                 throw new InvalidArgumentException('Unsupported WhatsApp draft variable or too many parameters.');
