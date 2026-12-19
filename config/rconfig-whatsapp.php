@@ -17,4 +17,12 @@ return [
     'template_success' => env('RCONFIG_WHATSAPP_TEMPLATE_SUCCESS', ''),
     'template_failed' => env('RCONFIG_WHATSAPP_TEMPLATE_FAILED', ''),
     'template_language' => env('RCONFIG_WHATSAPP_TEMPLATE_LANGUAGE', 'it'),
+    // Separate approval of metadata-presence utility templates (never receipt claims).
+    'presence_policy_approved' => env('RCONFIG_WHATSAPP_PRESENCE_POLICY_APPROVED', false),
+    'template_presence_present' => env('RCONFIG_WHATSAPP_TEMPLATE_PRESENCE_PRESENT', ''),
+    'template_presence_absent' => env('RCONFIG_WHATSAPP_TEMPLATE_PRESENCE_ABSENT', ''),
+    'template_presence_error' => env('RCONFIG_WHATSAPP_TEMPLATE_PRESENCE_ERROR', ''),
+    'body_fields_presence_present' => env('RCONFIG_WHATSAPP_BODY_FIELDS_PRESENCE_PRESENT', ''),
+    'body_fields_presence_absent' => env('RCONFIG_WHATSAPP_BODY_FIELDS_PRESENCE_ABSENT', ''),
+    'body_fields_presence_error' => env('RCONFIG_WHATSAPP_BODY_FIELDS_PRESENCE_ERROR', ''),
 ];

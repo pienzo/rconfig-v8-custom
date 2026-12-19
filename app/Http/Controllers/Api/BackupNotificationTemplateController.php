@@ -25,7 +25,7 @@ final class BackupNotificationTemplateController extends Controller
 
         $items = [];
         foreach (BackupMessageTemplateRenderer::CHANNELS as $channel) {
-            foreach (BackupMessageTemplateRenderer::EVENTS as $event) {
+            foreach (BackupMessageTemplateRenderer::TEMPLATE_EVENTS as $event) {
                 $row = $saved->get($channel . ':' . $event);
                 $defaults = $renderer->defaults($channel, $event);
                 $items[] = [
@@ -90,7 +90,7 @@ final class BackupNotificationTemplateController extends Controller
         $this->requireAdmin($request);
         $data = $request->validate([
             'channel' => ['required', 'in:email,telegram'],
-            'event_type' => ['sometimes', 'in:backup.success,backup.failed'],
+            'event_type' => ['sometimes', 'in:' . implode(',', BackupMessageTemplateRenderer::TEMPLATE_EVENTS)],
             'title' => ['required', 'string', 'max:255'],
             'body' => ['required', 'string', 'max:8192'],
         ]);
@@ -111,7 +111,7 @@ final class BackupNotificationTemplateController extends Controller
     {
         $this->requireAdmin($request);
         $data = $request->validate([
-            'event_type' => ['required', 'in:backup.success,backup.failed'],
+            'event_type' => ['required', 'in:' . implode(',', BackupMessageTemplateRenderer::TEMPLATE_EVENTS)],
         ]);
 
         $admin = $request->user();
@@ -163,7 +163,7 @@ final class BackupNotificationTemplateController extends Controller
         $this->requireAdmin($request);
 
         $data = $request->validate([
-            'event_type' => ['required', 'in:backup.success,backup.failed'],
+            'event_type' => ['required', 'in:' . implode(',', BackupMessageTemplateRenderer::TEMPLATE_EVENTS)],
         ]);
 
         if (config('rconfig-telegram.enabled') !== true) {
@@ -196,10 +196,7 @@ final class BackupNotificationTemplateController extends Controller
     /** @return array<string, string> */
     private function previewValues(BackupMessageTemplateRenderer $renderer, string $event): array
     {
-        $values = $renderer->syntheticPreviewValues();
-        $values['backup.status'] = $event === 'backup.failed' ? 'FAILED' : 'SUCCESS';
-
-        return $values;
+        return $renderer->syntheticPreviewValues($event);
     }
 
     private function requireAdmin(Request $request): void
@@ -210,6 +207,6 @@ final class BackupNotificationTemplateController extends Controller
     private function validateChoice(string $channel, string $event): void
     {
         abort_unless(in_array($channel, BackupMessageTemplateRenderer::CHANNELS, true)
-            && in_array($event, BackupMessageTemplateRenderer::EVENTS, true), 404);
+            && in_array($event, BackupMessageTemplateRenderer::TEMPLATE_EVENTS, true), 404);
     }
 }
