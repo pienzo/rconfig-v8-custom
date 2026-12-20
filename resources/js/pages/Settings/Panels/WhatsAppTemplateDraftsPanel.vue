@@ -77,6 +77,9 @@ onMounted(load);
             <select v-model="event" :disabled="busy" class="mt-1 block w-full rounded border bg-background p-2" @change="selectDraft">
                 <option value="backup.success">Backup riuscito</option>
                 <option value="backup.failed">Backup fallito</option>
+                <option value="presence.present">Presenza file: presente</option>
+                <option value="presence.absent">Presenza file: assente</option>
+                <option value="presence.error">Presenza file: errore di controllo</option>
             </select>
         </label>
         <label class="block text-sm">Intestazione statica

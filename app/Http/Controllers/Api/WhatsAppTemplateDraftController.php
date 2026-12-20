@@ -21,12 +21,14 @@ final class WhatsAppTemplateDraftController extends Controller
         $saved = CustomBackupNotificationTemplate::query()
             ->where('channel', self::CHANNEL)->get()->keyBy('event_type');
         $drafts = [];
-        foreach (BackupMessageTemplateRenderer::EVENTS as $event) {
+        foreach (BackupMessageTemplateRenderer::TEMPLATE_EVENTS as $event) {
             $row = $saved->get($event);
             $drafts[] = [
                 'event_type' => $event,
-                'title' => $row?->title ?? 'Esito backup',
-                'body' => $row?->body ?? 'Backup {{backup.status}} per {{device.name}}. Evento: {{event.id}}.',
+                'title' => $row?->title ?? (in_array($event, BackupMessageTemplateRenderer::PRESENCE_EVENTS, true) ? 'Osservazione presenza file' : 'Esito backup'),
+                'body' => $row?->body ?? (in_array($event, BackupMessageTemplateRenderer::PRESENCE_EVENTS, true)
+                    ? 'Presenza file {{backup.status}} per {{device.name}}. Non certifica integrità o ripristinabilità. Evento: {{event.id}}.'
+                    : 'Backup {{backup.status}} per {{device.name}}. Evento: {{event.id}}.'),
                 'saved' => $row !== null,
             ];
         }
@@ -48,7 +50,7 @@ final class WhatsAppTemplateDraftController extends Controller
     {
         abort_unless($request->user()?->isAdmin(), 403);
         $data = $request->validate([
-            'event_type' => ['required', 'in:backup.success,backup.failed'],
+            'event_type' => ['required', 'in:' . implode(',', BackupMessageTemplateRenderer::TEMPLATE_EVENTS)],
             'title' => ['required', 'string', 'max:60'],
             'body' => ['required', 'string', 'max:1024'],
         ]);

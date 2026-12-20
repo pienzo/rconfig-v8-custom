@@ -47,10 +47,12 @@ final class WhatsAppCloudTemplateTransport
 
         return [
             'destination' => hash_hmac('sha256', 'whatsapp:' . $prepared['recipient'], $key),
-            'send' => static function () use ($prepared): void {
+            'send' => static function () use ($prepared, $event): void {
                 if (config('custom-backup-notifications.enabled', false) !== true
                     || config('rconfig-whatsapp.policy_approved', false) !== true
                     || config('rconfig-whatsapp.enabled', false) !== true
+                    || (in_array($event, BackupMessageTemplateRenderer::PRESENCE_EVENTS, true)
+                        && config('rconfig-whatsapp.presence_policy_approved', false) !== true)
                     || config('rconfig-whatsapp.recipient') !== $prepared['recipient']) {
                     throw new RuntimeException('Automatic WhatsApp delivery is not approved.');
                 }
@@ -70,8 +72,10 @@ final class WhatsAppCloudTemplateTransport
             throw new RuntimeException('WhatsApp delivery is disabled.');
         }
 
-        if (! in_array($event, ['backup.success', 'backup.failed'], true)) {
-            throw new InvalidArgumentException('Unsupported WhatsApp backup event.');
+        $suffix = WhatsAppBackupTemplateParameters::eventSuffix($event);
+        $presence = in_array($event, BackupMessageTemplateRenderer::PRESENCE_EVENTS, true);
+        if ($presence && config('rconfig-whatsapp.presence_policy_approved', false) !== true) {
+            throw new RuntimeException('WhatsApp presence templates are not approved.');
         }
 
         $token = config('rconfig-whatsapp.access_token');
@@ -79,9 +83,14 @@ final class WhatsAppCloudTemplateTransport
         $recipient = config('rconfig-whatsapp.recipient');
         $version = config('rconfig-whatsapp.graph_version');
         $language = config('rconfig-whatsapp.template_language');
-        $templateName = config($event === 'backup.success'
-            ? 'rconfig-whatsapp.template_success'
-            : 'rconfig-whatsapp.template_failed');
+        $templateName = config('rconfig-whatsapp.template_' . $suffix);
+        if ($presence) {
+            foreach (BackupMessageTemplateRenderer::TEMPLATE_EVENTS as $other) {
+                if ($other !== $event && $templateName === config('rconfig-whatsapp.template_' . WhatsAppBackupTemplateParameters::eventSuffix($other))) {
+                    throw new RuntimeException('WhatsApp presence templates must be distinct.');
+                }
+            }
+        }
 
         if (! is_string($token) || preg_match('/\A[A-Za-z0-9._-]{20,4096}\z/D', $token) !== 1
             || ! is_string($numberId) || preg_match('/\A[0-9]{5,30}\z/D', $numberId) !== 1
