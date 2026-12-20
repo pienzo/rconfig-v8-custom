@@ -3,7 +3,7 @@
 test('F02 Redis connection is isolated without changing native Core queues', function () {
     $queue = require config_path('queue.php');
 
-    expect($queue['connections']['redis']['retry_after'])->toBe(65)
+    expect($queue['connections']['redis']['retry_after'])->toBe(90000)
         ->and($queue['connections']['redis']['after_commit'])->toBeFalse()
         ->and($queue['connections']['redis_external_backups'])->toMatchArray([
             'driver' => 'redis',
@@ -27,6 +27,7 @@ test('F02 Horizon supervisor is disabled by default and does not change Core sup
 
         expect(array_keys($supervisors))->toBe(['HorizonOne', 'HorizonTwo'])
             ->and($supervisors['HorizonOne']['connection'])->toBe('redis')
+            ->and($supervisors['HorizonOne']['queue'])->toBe(['PolicyCompliance', 'rConfigDefault', 'PurgeDataJobs'])
             ->and($supervisors['HorizonOne']['tries'])->toBe(1)
             ->and($supervisors['HorizonTwo']['connection'])->toBe('redis')
             ->and($supervisors['HorizonTwo']['queue'])->toBe([
@@ -36,6 +37,9 @@ test('F02 Horizon supervisor is disabled by default and does not change Core sup
             ])
             ->and($supervisors['HorizonTwo']['tries'])->toBe(1)
             ->and($supervisors['HorizonTwo']['timeout'])->toBe(86400);
+
+        $queue = require config_path('queue.php');
+        expect($queue['connections']['redis']['retry_after'])->toBeGreaterThan($supervisors['HorizonTwo']['timeout']);
     }
 
     expect(file_get_contents(base_path('.env.example')))->toContain('RCONFIG_F02_QUEUE_ENABLED=false');

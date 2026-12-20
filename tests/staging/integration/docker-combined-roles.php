@@ -10,6 +10,7 @@ use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Laravel\Horizon\Contracts\MasterSupervisorRepository;
 use Laravel\Horizon\Contracts\SupervisorRepository;
 use Laravel\Horizon\ProvisioningPlan;
@@ -92,13 +93,22 @@ function combinedLedgerEmpty(): void
     combinedCheck(DB::table('custom_backup_notification_deliveries')->count() === 0, 'no custom deliveries');
     combinedCheck(DB::table('users')->count() === 1, 'only synthetic administrator');
     combinedCheck(DB::table('settings')->where('id', 1)->value('mail_driver') === 'log', 'stored mail remains log-only');
+    $retention = DB::table('settings_purge')->orderBy('target')->get();
+    combinedCheck($retention->pluck('target')->all() === [
+        'activity_log', 'configs', 'failed_jobs', 'job_batches', 'jobs', 'tracked_jobs',
+    ], 'exact upstream retention targets');
+    foreach ($retention as $setting) {
+        $options = json_decode((string) $setting->options, true, 512, JSON_THROW_ON_ERROR);
+        combinedCheck(($options['enabled'] ?? null) === false, 'retention target remains disabled');
+    }
+    combinedCheck(Queue::connection('redis')->size('PurgeDataJobs') === 0, 'no queued purge work');
 }
 
 // Core inherits the package's default supervisor via mergeConfigFrom().
-// Horizon 5.50.1 merges those defaults into each environment. Pin the
+// Horizon 5.52.0 merges those defaults into each environment. Pin the
 // exact three native queue assignments; never accept an unknown supervisor.
 $expectedQueues = [
-    'HorizonOne' => 'PolicyCompliance,rConfigDefault',
+    'HorizonOne' => 'PolicyCompliance,rConfigDefault,PurgeDataJobs',
     'HorizonTwo' => 'TaskDownloadQueue,TaskSnippetQueue,ManualDownloadQueue',
     'supervisor-1' => 'default',
 ];

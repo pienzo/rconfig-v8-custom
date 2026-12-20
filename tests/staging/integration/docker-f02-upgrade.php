@@ -80,6 +80,9 @@ $expected = [
     '2026_11_25_060000_create_local_backup_presence_activation_lock',
     '2026_11_26_010000_create_local_backup_presence_manual_sessions',
     '2026_11_26_020000_add_dispatch_cooldown_to_local_backup_presence_manual_sessions',
+    '2026_11_26_074459_create_settings_purges_table',
+    '2026_11_26_074501_create_purge_runs_table',
+    '2026_11_26_074906_seed_data_purge_notification_default',
     '2026_12_01_090000_add_initial_dispatch_cooldown_to_external_backup_check_runs',
     '2026_12_01_110000_add_stability_baseline_to_external_backup_check_runs',
     '2026_12_01_140000_add_followup_dispatch_cooldown_to_external_backup_check_runs',
@@ -89,6 +92,7 @@ $expected = [
 $tables = ['local_backup_presence_rules', 'local_backup_presence_runs',
     'local_backup_presence_activation_lock', 'local_backup_presence_manual_sessions',
     'external_backup_delivery_admissions'];
+$retentionTables = ['settings_purge', 'purge_runs'];
 $files = [];
 foreach (glob(database_path('migrations/*.php')) ?: [] as $file) {
     $files[basename($file, '.php')] = hash_file('sha256', $file);
@@ -101,6 +105,9 @@ $coreState = static function () use ($root, $marker, $digest): array {
     foreach (['users', 'settings'] as $table) {
         $rows[$table] = $digest(DB::table($table)->orderBy('id')->get()->all());
     }
+
+    $rows['notifications_defaults'] = $digest(DB::table('notifications_defaults')
+        ->where('notification_type', '!=', 'config.purge_completed')->orderBy('id')->get()->all());
 
     return [
         'core' => $rows,
@@ -127,9 +134,10 @@ upgradeCheck(DB::table('users')->count() === 1 && DB::table('settings')->count()
 if ($phase === 'seed') {
     upgradeCheck(count($files) === 82 && count($ledger()) === 82
         && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'exact historical source ledger');
-    foreach ($tables as $table) {
+    foreach (array_merge($tables, $retentionTables) as $table) {
         upgradeCheck(! Schema::hasTable($table), 'new table absent from baseline');
     }
+    upgradeCheck(! DB::table('notifications_defaults')->where('notification_type', 'config.purge_completed')->exists(), 'new notification default absent from baseline');
     upgradeCheck(! file_exists($statePath) && ! is_link($statePath)
         && Redis::connection('default')->get($redisKey) === null
         && Cache::store('redis')->get($redisKey) === null, 'fresh owned fixture');
@@ -156,7 +164,7 @@ if ($phase === 'seed') {
 upgradeCheck(is_file($statePath) && ! is_link($statePath) && fileowner($statePath) === 1000
     && (fileperms($statePath) & 0777) === 0600, 'owned protected state file');
 $saved = json_decode((string) file_get_contents($statePath), true, 512, JSON_THROW_ON_ERROR);
-upgradeCheck(count($files) === 95 && count($saved['files']) === 82
+upgradeCheck(count($files) === 98 && count($saved['files']) === 82
     && array_intersect_key($files, $saved['files']) === $saved['files']
     && array_keys(array_diff_key($files, $saved['files'])) === $expected, 'exact additive migration file allowlist');
 $assertPreserved = static function () use ($saved, $coreState, $redisKey, $emptyOtherLedgers): void {
@@ -167,11 +175,11 @@ $assertPreserved = static function () use ($saved, $coreState, $redisKey, $empty
         && Cache::store('redis')->get($redisKey) === $value, 'APP_KEY and both Redis fixtures preserved');
     $emptyOtherLedgers();
 };
-$assertUpgraded = static function () use ($ledger, $saved, $expected, $tables, $assertPreserved): void {
+$assertUpgraded = static function () use ($ledger, $saved, $expected, $tables, $retentionTables, $assertPreserved, $phase): void {
     $rows = $ledger();
-    upgradeCheck(count($rows) === 95 && array_slice($rows, 0, 82) === $saved['ledger']
+    upgradeCheck(count($rows) === 98 && array_slice($rows, 0, 82) === $saved['ledger']
         && array_column(array_slice($rows, 82), 'migration') === $expected
-        && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'original ledger and exact thirteen additions');
+        && (new StagingBootstrapStateService)->hasCompleteMigrationLedger(), 'original ledger and exact sixteen additions');
     foreach ($tables as $table) {
         upgradeCheck(Schema::hasTable($table), 'new table exists ' . $table);
         if ($table !== 'local_backup_presence_activation_lock') {
@@ -185,14 +193,39 @@ $assertUpgraded = static function () use ($ledger, $saved, $expected, $tables, $
         && Schema::hasColumn('local_backup_presence_manual_sessions', 'dispatch_not_before')
         && Schema::hasColumns('external_backup_check_runs', ['initial_dispatch_not_before_utc', 'stability_baseline', 'followup_dispatch_not_before_utc'])
         && Schema::hasColumns('external_backup_rules', ['scheduler_checked_minute_utc', 'scheduler_revision']), 'additive schema columns');
+    foreach ($retentionTables as $table) {
+        upgradeCheck(Schema::hasTable($table), 'upstream retention table exists ' . $table);
+    }
+    $retention = DB::table('settings_purge')->orderBy('target')->get();
+    $expectedRetention = [
+        'activity_log' => 90,
+        'configs' => 1825,
+        'failed_jobs' => 7,
+        'job_batches' => 14,
+        'jobs' => 7,
+        'tracked_jobs' => 30,
+    ];
+    upgradeCheck($retention->pluck('target')->all() === array_keys($expectedRetention), 'exact upstream retention targets');
+    foreach ($retention as $setting) {
+        $options = json_decode((string) $setting->options, true, 512, JSON_THROW_ON_ERROR);
+        upgradeCheck(($options['enabled'] ?? null) === false
+            && (int) $setting->retention_days === $expectedRetention[$setting->target], 'default-disabled retention and expected days');
+    }
+    $notification = DB::table('notifications_defaults')->where('notification_type', 'config.purge_completed')->get();
+    upgradeCheck($notification->count() === 1 && $notification->first()->category === 'config'
+        && (int) $notification->first()->default_db === 1 && (int) $notification->first()->default_mail === 1, 'exact new upstream notification default');
+    if ($phase === 'apply') {
+        upgradeCheck(DB::table('purge_runs')->count() === 0, 'no purge history immediately after migration');
+    }
     $assertPreserved();
 };
 $assertPreserved();
 if ($phase === 'apply') {
     upgradeCheck($ledger() === $saved['ledger'], 'pre-upgrade exact baseline ledger');
-    foreach ($tables as $table) {
+    foreach (array_merge($tables, $retentionTables) as $table) {
         upgradeCheck(! Schema::hasTable($table), 'no partial migration state');
     }
+    upgradeCheck(! DB::table('notifications_defaults')->where('notification_type', 'config.purge_completed')->exists(), 'no partial notification migration');
     upgradeCheck(Artisan::call('migrate', ['--force' => true, '--no-interaction' => true]) === 0, 'actual non-fresh additive migration');
     $assertUpgraded();
     echo "STAGING_F02_UPGRADE_MIGRATED_OK (SYNTHETIC_ONLY)\n";
