@@ -73,7 +73,7 @@ final class LocalPresenceNotificationDispatcher
             return 'skipped';
         }
 
-        return $this->attempts->attempt($deliveryId, function () use ($runId, $channel, $send): void {
+        return $this->attempts->attempt($deliveryId, function () use ($channel, $send): void {
             if ($this->reconciler->cutoff($channel) === null) {
                 throw new LogicException('Local presence notification approval changed.');
             }
