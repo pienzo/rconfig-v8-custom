@@ -12,6 +12,7 @@ import { registerComponents } from "./appimports/registerComponents";
 import { setupGlobalProperties } from "./appimports/globalProperties";
 import { setupPlugins } from "./appimports/setupPlugins";
 import { useFormatters } from "./composables/useFormatters";
+import { displayPreferences, loadDisplayPreferencesFromMeta } from "./composables/useDisplayPreferences";
 import { RCONFIG_DOCS_URL } from "./config/constants";
 
 // Initialize app
@@ -37,8 +38,9 @@ setupPlugins(app); // icons imported here
 const initialPalette = applyStoredTheme();
 setupGlobalProperties(app);
 
-// Prepare global composables
-const formatters = useFormatters();
+// Prepare global composables. Dates follow the user's profile preferences (#410).
+loadDisplayPreferencesFromMeta();
+const formatters = useFormatters(displayPreferences);
 app.config.globalProperties.$formatters = formatters;
 
 // Extract global properties once for consistent usage
