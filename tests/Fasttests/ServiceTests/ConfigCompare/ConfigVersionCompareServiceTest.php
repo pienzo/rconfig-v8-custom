@@ -125,3 +125,23 @@ test('change only on excluded line creates no change record', function () {
     expect($current->fresh()->config_version)->toBe(1);
     expect(ConfigChange::where('current_config_id', $current->id)->count())->toBe(0);
 });
+
+test('multi-line replacement increments the version and persists the actual change', function () {
+    Setting::where('id', 1)->update(['config_compare_settings' => null]);
+
+    $previous = versionCompareMakeConfig($this->command, versionCompareWriteFile($this->workDir, 'prev.txt', "hostname F01-DEMO\ninterface g0/1\n description OLD-UPLINK\n"), 1, 0);
+    $current = versionCompareMakeConfig($this->command, versionCompareWriteFile($this->workDir, 'curr.txt', "hostname F01-DEMO\ninterface g0/1\n description NEW-UPLINK\nntp server 192.0.2.23\n"), null, 1);
+
+    (new ConfigHistoryManager)->handleNewDownloadedConfig($current, $this->command);
+
+    expect($current->fresh()->config_version)->toBe(2);
+    $changes = ConfigChange::where('current_config_id', $current->id)->get();
+    expect($changes)->toHaveCount(1);
+    $change = $changes->first();
+    expect($change->previous_config_id)->toBe($previous->id);
+    expect($change->config_version)->toBe(2);
+    expect($change->config_change_type)->toBe('changed');
+    $this->assertStringContainsString('OLD-UPLINK', $change->config_diff);
+    $this->assertStringContainsString('NEW-UPLINK', $change->config_diff);
+    $this->assertStringContainsString('192.0.2.23', $change->config_diff);
+});

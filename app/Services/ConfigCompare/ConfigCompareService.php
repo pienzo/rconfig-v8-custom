@@ -100,8 +100,11 @@ class ConfigCompareService
 
     private function calculateDiffTypeFromHtml(string $htmlDiff): string
     {
-        $hasAdd = str_contains($htmlDiff, '<ins>') || str_contains($htmlDiff, 'change-ins');
-        $hasDel = str_contains($htmlDiff, '<del>') || str_contains($htmlDiff, 'change-del');
+        // Inline replacement blocks may omit word-level ins/del tags entirely.
+        // Match renderer markup, not marker names inside configuration text.
+        $hasReplacement = str_contains($htmlDiff, '<tbody class="change change-rep">');
+        $hasAdd = $hasReplacement || str_contains($htmlDiff, '<tbody class="change change-ins">');
+        $hasDel = $hasReplacement || str_contains($htmlDiff, '<tbody class="change change-del">');
 
         return match (true) {
             $hasAdd && ! $hasDel => 'added',
