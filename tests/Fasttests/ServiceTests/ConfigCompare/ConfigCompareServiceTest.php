@@ -117,3 +117,30 @@ test('falls back to default options when settings are null', function () {
 
     expect($result['diff_type'])->toBe('none');
 });
+
+test('unequal length replacement blocks are changed in both directions', function () {
+    Setting::where('id', 1)->update(['config_compare_settings' => null]);
+
+    $a = compareServiceWriteFile($this->workDir, 'old.txt', "hostname F01-DEMO\ninterface g0/1\n description OLD-UPLINK\n");
+    $b = compareServiceWriteFile($this->workDir, 'new.txt', "hostname F01-DEMO\ninterface g0/1\n description NEW-UPLINK\nntp server 192.0.2.23\n");
+
+    foreach ([[$a, $b], [$b, $a]] as [$old, $new]) {
+        $result = (new ConfigCompareService($old, $new))->file_content_compare();
+
+        expect($result['diff_type'])->toBe('changed');
+        $this->assertStringContainsString('<tbody class="change change-rep">', $result['diff']);
+        $this->assertStringContainsString('<tr data-type="-">', $result['diff']);
+        $this->assertStringContainsString('<tr data-type="+">', $result['diff']);
+    }
+});
+
+test('literal renderer marker names in config text do not determine diff type', function () {
+    Setting::where('id', 1)->update(['config_compare_settings' => null]);
+
+    $a = compareServiceWriteFile($this->workDir, 'old.txt', "hostname F01-DEMO\n description change-ins change-del change-rep\n");
+    $b = compareServiceWriteFile($this->workDir, 'new.txt', "hostname F01-DEMO\n description change-ins change-del change-rep\nntp server 192.0.2.23\n");
+
+    expect((new ConfigCompareService($a, $a))->file_content_compare()['diff_type'])->toBe('none');
+    expect((new ConfigCompareService($a, $b))->file_content_compare()['diff_type'])->toBe('added');
+    expect((new ConfigCompareService($b, $a))->file_content_compare()['diff_type'])->toBe('deleted');
+});
