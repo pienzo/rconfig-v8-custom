@@ -8,7 +8,7 @@ import restapiDocsRoutes from "../restapidocs";
 describe("settings routes", () => {
 	it("exports the full set of settings routes", () => {
 		expect(Array.isArray(settingsRoutes)).toBe(true);
-		expect(settingsRoutes).toHaveLength(16);
+		expect(settingsRoutes).toHaveLength(17);
 	});
 
 	it("registers the notification template editor with the settings RBAC view", () => {

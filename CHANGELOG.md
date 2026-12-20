@@ -5,7 +5,65 @@ All notable changes to rConfig v8 Core are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [8.3.6] - 2026-12-19
+
+### Security
+- Only Admin accounts can change the email settings or send test emails and notifications.
+- The timezone setting now validates every update, and `env:set` refuses values that could add lines to `.env`.
+- Password reset links are now built from `APP_URL`, not from the request's Host header.
+- Device names can no longer contain slashes or `..`, and configs are never saved outside the config data directory.
+- PUT updates are now validated the same way as PATCH on every API endpoint that accepts them.
+
+## [8.3.5] - 2026-12-05
+
+### Fixed
+- Time & Locale profile settings now save and show correctly, and dates follow each user's chosen format (#410).
+
+## [8.3.4] - 2026-12-01
+
+### Fixed
+- Ctrl+Enter in a new vendor, model, category or credential dialog no longer also saves the device form behind it.
+- Ctrl+Enter on the device form no longer also submits the hidden category and credential dialogs.
+
+## [8.3.3] - 2026-12-01
+
+### Fixed
+- Pressing Ctrl+Enter to save a device no longer shows a false "Failed to save vendor" error (#402).
+- Task emails now link to the Tasks page instead of a missing page (#403).
+- Download task reports now include devices whose download takes longer than about a minute (#404).
+
+## [8.3.2] - 2026-11-29
+
+Docker users get PHP 8.5 by pulling the new image. Bare-metal installs on PHP 8.2 or 8.3 must move to PHP 8.5 (or 8.4.28 or later) before upgrading.
+
+### Added
+- rConfig V8 Core now supports PHP 8.5.
+
+### Changed
+- The Docker image now runs PHP 8.5.
+- PHP 8.2 and 8.3 are no longer supported. PHP 8.4.28 or later, or PHP 8.5, is required.
+
+### Fixed
+- The Security Center PHP fix hints are no longer tied to PHP 8.4.
+
+## [8.3.1] - 2026-11-26
+
+### Added
+- New Settings > Data Purge page sets retention for configs, config changes, the activity log and job tables (#390).
+- Purge runs nightly at 02:30, with a run history and a completion notification. Every target is off until enabled (#390).
+- New `php artisan rconfig:data-purge` command runs the purge from the CLI, with a `--dry-run` option (#390).
+
+### Changed
+- Only Admin accounts can create, list and delete REST API tokens. After upgrading, review the tokens under Settings > REST API and delete any you do not recognise.
+- The REST API now rejects a disabled token.
+- Horizon works a new `PurgeDataJobs` queue for large purge deletes.
+- Dependencies updated
+
+### Fixed
+- The Purge and Retention button and the Purge Failed Configs menu item now open the Data Purge page.
+- The Security Center fix for saved config permissions now shows the command with the web user to run it as (#397).
+- `rconfig:set-config-permissions` no longer crashes when run as a user who cannot read the config folder (#397).
+- The saved configs check now warns, not fails, when the config folder is already closed to other users (#397).
 
 ## [8.3.0] - 2026-11-20
 
