@@ -62,8 +62,19 @@ combined_roles_verify_layout() {
 }
 
 combined_roles_verify_processes() {
-    # Host ps output needs PID for docker top. Root Apache master and runuser
-    # wrappers are expected; application workers must be www-data (1000:33).
+    # Require direct signal recipients and retain the existing UID/GID checks.
+    test "$(docker inspect --format '{{.Config.StopSignal}}' "$project-app")" = SIGWINCH
+    test "$(docker exec "$project-app" cat /proc/1/comm)" = apache2
+    for role in horizon scheduler; do
+        test "$(docker inspect --format '{{.Config.StopSignal}}' "$project-$role")" = SIGTERM
+        test "$(docker exec "$project-$role" cat /proc/1/comm)" = php
+        docker exec "$project-$role" awk '
+            /^Uid:/ { uid = ($2 == 1000 && $3 == 1000 && $4 == 1000 && $5 == 1000) }
+            /^Gid:/ { gid = ($2 == 33 && $3 == 33 && $4 == 33 && $5 == 33) }
+            END { exit !(uid && gid) }' /proc/1/status
+    done
+    # Host ps output needs PID for docker top. Apache master is root;
+    # all application workers must remain www-data (1000:33).
     docker top "$project-app" -eo pid,euid,egid,comm | awk '
         $1 ~ /^[0-9]+$/ && $4 == "apache2" && $2 != 0 {
             if ($2 != 1000 || $3 != 33) bad = 1
@@ -106,7 +117,7 @@ combined_roles_start_and_verify() {
 
     started="$(date +%s)"
     for role in horizon scheduler; do
-        docker run -d --name "$project-$role" --network "$network" \
+        docker run -d --name "$project-$role" --network "$network" --stop-signal SIGTERM \
             "${common[@]}" --entrypoint /usr/local/bin/staging-role-entrypoint.sh "$image" "$role" >/dev/null
     done
     combined_roles_verify_layout
@@ -121,6 +132,25 @@ combined_roles_start_and_verify() {
     grep -Fxq 'STAGING_COMBINED_SCHEDULER_HEARTBEAT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/$project-roles-live.log"
     combined_roles_verify_layout
     combined_roles_verify_processes
+}
+
+# Stop producers before workers; do not accept Docker's SIGKILL fallback.
+# Only the disposable hosted project is eligible. Idle/drained role shutdown
+# is tested here; this is not a guarantee for arbitrarily long active jobs.
+combined_roles_stop() {
+    local role container_id
+    test "$GITHUB_ACTIONS" = true
+    test "$RUNNER_ENVIRONMENT" = github-hosted
+    [[ "$project" =~ ^rconfig-apache-ci-[0-9]+-[0-9]+$ ]]
+    for role in "$@"; do
+        case "$role" in app|scheduler|horizon) ;; *) return 2 ;; esac
+        container_id="$project-$role"
+        test "$(docker inspect --format '{{.State.Running}}' "$container_id")" = true
+        docker stop -t 60 "$container_id" >/dev/null
+        docker inspect --format "STAGING_ROLE_STOP $role state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}" "$container_id"
+        test "$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$container_id")" = 'exited 0 false'
+    done
+    printf '%s\n' 'STAGING_ROLE_ORDERLY_STOP_OK (SYNTHETIC_ONLY)'
 }
 
 combined_roles_observe() {

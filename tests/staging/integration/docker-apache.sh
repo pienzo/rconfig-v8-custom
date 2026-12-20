@@ -206,7 +206,7 @@ fi
 
 # Start Apache first, without bootstrap secret or host port.
 start_apache() {
-    docker run -d --name "$app" --network "$network" \
+    docker run -d --name "$app" --network "$network" --stop-signal SIGWINCH \
         "${common[@]}" \
         --tmpfs /run/apache2:rw,nosuid,nodev,mode=0755 \
         --tmpfs /run/lock/apache2:rw,nosuid,nodev,mode=0755 \
@@ -274,13 +274,13 @@ if [[ "$mode" == --manual-http || "$mode" == --manual-browser || "$mode" == --ac
     else
         manual_probe admit F02_HTTP_MANUAL_ADMISSION_OK
     fi
-    docker run -d --name "$project-scheduler" --network "$network" "${common[@]}" \
+    docker run -d --name "$project-scheduler" --network "$network" --stop-signal SIGTERM "${common[@]}" \
         --entrypoint /usr/local/bin/staging-role-entrypoint.sh "$image" scheduler >/dev/null
     docker exec --user 1000:33 "$project-scheduler" test ! -e /mnt/f02-synthetic
     if [[ "$mode" != --activation-browser ]]; then
         manual_probe queued F02_HTTP_MANUAL_SCHEDULER_OK
     fi
-    docker run -d --name "$project-horizon" --network "$network" "${common[@]}" \
+    docker run -d --name "$project-horizon" --network "$network" --stop-signal SIGTERM "${common[@]}" \
         --mount "type=bind,source=$root/fixture,target=/mnt/f02-synthetic,readonly" \
         --entrypoint /usr/local/bin/staging-role-entrypoint.sh "$image" horizon >/dev/null
     test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/mnt/f02-synthetic"}}{{.RW}}{{end}}{{end}}' "$project-horizon")" = false
@@ -298,7 +298,7 @@ if [[ "$mode" == --manual-http || "$mode" == --manual-browser || "$mode" == --ac
         test "$(sudo cat "$root/fixture/device/backup_a.cfg")" = 'synthetic HTTP presence fixture'
         combined_roles_verify_layout
         combined_roles_verify_processes
-        docker stop -t 30 "$project-scheduler" "$project-horizon" >/dev/null
+        combined_roles_stop scheduler horizon
         printf '%s\n' 'F02_BROWSER_ACTIVATION_WORKER_ONLY_MOUNT_OK (SYNTHETIC_ONLY)'
         exit 0
     fi
@@ -322,7 +322,7 @@ if [[ "$mode" == --manual-http || "$mode" == --manual-browser || "$mode" == --ac
         grep -Fxq 'F02_HTTP_MANUAL_RESTART_ABSENT_OK (SYNTHETIC_ONLY)' "$RUNNER_TEMP/$project-http.log"
     fi
     combined_roles_verify_layout
-    docker stop -t 30 "$project-scheduler" "$project-horizon" >/dev/null
+    combined_roles_stop scheduler horizon
     printf '%s\n' 'F02_HTTP_MANUAL_WORKER_ONLY_MOUNT_OK (SYNTHETIC_ONLY)'
     exit 0
 fi
@@ -387,7 +387,7 @@ if [[ "$mode" == --recreate || "$mode" == --infra-restart ]]; then
     db_id="$(compose ps -q db)"
     redis_id="$(compose ps -q redis)"
     test -n "$db_id" && test -n "$redis_id"
-    docker stop -t 15 "$project-scheduler" "$project-horizon" "$app" >/dev/null
+    combined_roles_stop scheduler horizon app
     docker rm "$project-scheduler" "$project-horizon" "$app" >/dev/null
     # The observer waits for the old Redis Horizon leases to expire naturally.
     combined_roles_observe stopped
