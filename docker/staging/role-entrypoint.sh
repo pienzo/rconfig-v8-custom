@@ -249,7 +249,10 @@ runuser -u www-data -- test -w "$app_dir/bootstrap/cache" || fail 'web/worker us
 
 cd "$app_dir" || fail 'application working directory unavailable'
 case "$role" in
-    app) exec apache2ctl -D FOREGROUND ;;
-    horizon) exec runuser -u www-data -- php artisan horizon ;;
-    scheduler) exec runuser -u www-data -- php artisan schedule:work --no-interaction ;;
+    # The official foreground script execs Apache after loading its envvars.
+    # PHP roles require a per-container SIGTERM stop signal (not the image's
+    # Apache SIGWINCH). setpriv drops identity and execs PHP without a wrapper.
+    app) exec /usr/local/bin/apache2-foreground ;;
+    horizon) exec setpriv --reuid=www-data --regid=www-data --init-groups -- php artisan horizon ;;
+    scheduler) exec setpriv --reuid=www-data --regid=www-data --init-groups -- php artisan schedule:work --no-interaction ;;
 esac
