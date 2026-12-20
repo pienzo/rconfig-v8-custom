@@ -20,6 +20,10 @@ final class BackupMessageTemplateRenderer
 
     public const EVENTS = ['backup.success', 'backup.failed'];
 
+    public const PRESENCE_EVENTS = ['presence.present', 'presence.absent', 'presence.error'];
+
+    public const TEMPLATE_EVENTS = [...self::EVENTS, ...self::PRESENCE_EVENTS];
+
     private const TOKEN_PATTERN = '/\{\{\s*([a-z][a-z0-9_.]*)\s*\}\}/u';
 
     public function validate(string $title, string $body): void
@@ -80,8 +84,15 @@ final class BackupMessageTemplateRenderer
     /** @return array{title: string, body: string} */
     public function defaults(string $channel, string $event): array
     {
-        if (! in_array($channel, self::CHANNELS, true) || ! in_array($event, self::EVENTS, true)) {
+        if (! in_array($channel, self::CHANNELS, true) || ! in_array($event, self::TEMPLATE_EVENTS, true)) {
             throw new InvalidArgumentException('Unsupported notification template.');
+        }
+
+        if (in_array($event, self::PRESENCE_EVENTS, true)) {
+            return [
+                'title' => '{{device.name}} — presenza file {{backup.status}}',
+                'body' => "Dispositivo: {{device.name}}\nEsito osservazione: {{backup.status}}\nMotivo: {{backup.error}}\nQuando: {{backup.timestamp}}\n" . LocalPresenceNotificationMessage::EVIDENCE_NOTICE,
+            ];
         }
 
         return $event === 'backup.success'
@@ -96,12 +107,30 @@ final class BackupMessageTemplateRenderer
     }
 
     /** @return array<string, string> */
-    public function syntheticPreviewValues(): array
+    public function syntheticPreviewValues(string $event = 'backup.success'): array
     {
+        if (in_array($event, self::PRESENCE_EVENTS, true)) {
+            return [
+                'device.name' => 'SW-DEMO-01',
+                'backup.status' => strtoupper(substr($event, 9)),
+                'backup.source' => 'local-presence',
+                'backup.timestamp' => '2026-11-23 20:00 UTC',
+                'backup.error' => match ($event) {
+                    'presence.absent' => 'no_matching_file',
+                    'presence.error' => 'scan_failed',
+                    default => '—',
+                },
+                'task.name' => 'Controllo presenza demo',
+                'task.id' => '42',
+                'event.id' => 'local-presence:42',
+                'event.timestamp' => '2026-11-23 20:00 UTC',
+            ];
+        }
+
         return [
             'device.name' => 'SW-DEMO-01',
             'device.ip' => '192.0.2.10',
-            'backup.status' => 'SUCCESS',
+            'backup.status' => $event === 'backup.failed' ? 'FAILED' : 'SUCCESS',
             'backup.source' => 'external-file',
             'backup.filename' => 'synthetic_20261123.cfg',
             'backup.timestamp' => '2026-11-23 20:00 UTC',

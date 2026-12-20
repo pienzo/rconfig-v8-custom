@@ -19,6 +19,7 @@ use App\Services\ExternalBackups\LocalBackupPresenceOccurrenceClaim;
 use App\Services\ExternalBackups\LocalBackupPresencePendingReconciler;
 use App\Services\ExternalBackups\LocalBackupPresenceSchedulePlanner;
 use App\Services\Notifications\ExternalBackupNotificationReconciler;
+use App\Services\Notifications\LocalPresenceNotificationReconciler;
 use App\Services\Notifications\NativeBackupNotificationReconciler;
 use App\Traits\LogsTaskActivity;
 use Carbon\CarbonImmutable;
@@ -196,6 +197,9 @@ class Kernel extends ConsoleKernel
             $schedule->call(static function (): void {
                 app(ExternalBackupNotificationReconciler::class)->enqueue();
             })->name('f03-reconcile-external-backup-notifications')->everyMinute()->withoutOverlapping(2);
+            $schedule->call(static function (): void {
+                app(LocalPresenceNotificationReconciler::class)->enqueue();
+            })->name('f03-reconcile-local-presence-notifications')->everyMinute()->withoutOverlapping(2);
             $schedule->call(static function (): void {
                 app(NativeBackupNotificationReconciler::class)->enqueue();
             })->name('f03-reconcile-native-backup-notifications')->everyMinute()->withoutOverlapping(2);
