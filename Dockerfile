@@ -145,6 +145,15 @@ COPY --chown=root:root --chmod=0755 docker/staging/role-entrypoint.sh /usr/local
 # Inert, non-root staging bootstrap preflight; default Core ENTRYPOINT and CMD remain unchanged.
 COPY --chown=root:root --chmod=0755 docker/staging/bootstrap-container-entrypoint.sh /usr/local/bin/staging-bootstrap-container-entrypoint.sh
 
+# Preserve the stock listeners unless the reviewed production HTTPS role
+# explicitly sets the Apache define. In that case HTTP is loopback-only.
+RUN command -v openssl >/dev/null && test -f /usr/lib/apache2/modules/mod_ssl.so \
+    && { printf '<IfDefine !RCONFIG_DIRECT_TLS>\n'; cat /etc/apache2/ports.conf; \
+      printf '\n</IfDefine>\n<IfDefine RCONFIG_DIRECT_TLS>\nListen 127.0.0.1:80\nListen 8443 https\n</IfDefine>\n'; \
+    } > /tmp/rconfig-ports.conf \
+    && install -o root -g root -m 0644 /tmp/rconfig-ports.conf /etc/apache2/ports.conf \
+    && rm /tmp/rconfig-ports.conf
+
 ENV IS_DOCKER=true
 
 ARG SOURCE_REVISION=unknown

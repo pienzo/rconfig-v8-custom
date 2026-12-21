@@ -43,9 +43,9 @@ refuse() {
 # The hosted runner is disposable. Retain all state until the runner expires
 # (no destructive cleanup, even on failure). No host credentials are used.
 sudo /usr/bin/python3 -B docker/production/provision.py --check \
-    --app-url https://rconfig.example.invalid --timezone Europe/Rome
+    --app-url https://rconfig.example.invalid:18443 --timezone Europe/Rome
 sudo /usr/bin/python3 -B docker/production/provision.py --create \
-    --app-url https://rconfig.example.invalid --timezone Europe/Rome
+    --app-url https://rconfig.example.invalid:18443 --timezone Europe/Rome
 test "$(sudo cat /etc/rconfig-v8-custom/provisioned-v1)" = production-config-v1
 docker pull "$RCONFIG_DB_IMAGE"
 docker pull "$RCONFIG_REDIS_IMAGE"

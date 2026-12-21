@@ -93,8 +93,9 @@ mounts/process identities and stops/recreates all roles without changing the
 database/admin/key/completion identity. The internal-only network remains
 intentionally unreachable by client/browser: no host ports, no external
 network, no SFTP listener, no publication mount and no provider activation.
-The first release **must** add approved ingress/TLS, native device egress,
-and a separate explicit Managed/Local Presence profile. Do not edit the
+The first release **must** validate approved ingress/TLS, native device egress,
+and explicit Managed/Local Presence profiles. The separate HTTPS and Managed
+candidates below extend the closed base without changing its defaults. Do not edit the
 dormant dotenv contract ad hoc to enable features.
 
 The service launch contract is explicit: combine the production infra and
@@ -224,6 +225,61 @@ remains unchanged. The disposable CI uses a synthetic commissioning marker
 and key solely to exercise the real production container bridge; it does not
 attest a commissioned physical volume or real SFTP sender.
 
+
+## Explicit direct HTTPS application ingress (#414)
+
+Only after bootstrap and approval of the deployment's network and certificate,
+combine `compose.production-https.yaml` **last**, after the production infra,
+roles and (if used) Managed overlay. A modern Compose implementation supporting
+`gw_priority` is required. Set the same reviewed image references as before,
+and two explicit variables:
+
+- `RCONFIG_HTTPS_BIND_IP`: the actual approved IPv4 address on the host
+  (loopback is supported; no wildcard or IPv6 bind).
+- `RCONFIG_HTTPS_PORT`: the port in the provisioned canonical `APP_URL`
+  (443 if omitted). For example, an origin
+  `https://rconfig.example.invalid:18443` requires port 18443.
+
+Have the operator install a trusted certificate chain (leaf first, including
+required intermediates) and matching unencrypted private key outside Git:
+`/etc/rconfig-v8-custom/tls/fullchain.pem` root:root 0444 and
+`/etc/rconfig-v8-custom/tls/privkey.pem` root:root 0400, in a root-only 0700
+directory. The certificate must identify the configured DNS name or IPv4
+literal in SAN, be currently valid, and be trusted by clients. Preflight checks
+leaf identity, dates, key compatibility, exact bind mount modes and Apache
+syntax; it does not establish client trust or verify ownership of the chosen
+address. Never ship a customer private key or generate/trust a real certificate
+automatically. Supply the certificate and key atomically while the app is
+stopped; recreate app to pick up renewed files, without recreating Horizon
+or changing the controller pin. A changed origin requires a reviewed
+configuration transition including any Managed approval fingerprint.
+
+Example command forms, with exported approved values and reviewed local images:
+
+```text
+docker compose --env-file /dev/null -f compose.production.yaml -f compose.production-roles.yaml -f compose.production-managed.yaml -f compose.production-https.yaml --profile infra --profile roles run --rm --no-deps app app --check
+docker compose --env-file /dev/null -f compose.production.yaml -f compose.production-roles.yaml -f compose.production-managed.yaml -f compose.production-https.yaml --profile infra --profile roles up -d --no-deps --wait app
+```
+
+Omit the Managed file for the dormant profile. Do not mix with bootstrap; drain
+and stop the relevant live role before profile/certificate changes. Only app
+joins a second bridge and publishes TCP 8443 (TLS 1.2/1.3) to the explicit
+host IP/port. Its HTTP listener remains confined to container loopback for the
+existing liveness check; the other services stay solely on the internal
+backend. The app rejects mismatched HTTP Host headers; Laravel's secure cookie
+and forced HTTPS origin remain enabled. No proxy forwarding or extra image,
+no automatic ACME, SFTP or provider activation. The added bridge **allows app
+egress**; it is not an egress firewall. The operator must approve the private
+network exposure and manage perimeter policy. Native device worker egress is
+a separate subsequent profile. Client access requires DNS/address routing and
+certificate trust; never bypass certificate verification.
+
+Hosted integration reuses the already bootstrapped database and Managed
+fixture. It tests deliberate misconfigurations, direct trusted TLS and login
+with disposable credentials and orderly stop, without enabling providers,
+opening a real sender listener or attesting any customer host. Actual release
+VM acceptance and operational recovery are still required.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual
@@ -237,7 +293,8 @@ installation.
    and rollback remain required. No default installer or rekey.
 2. Versioned split-role Compose: correct stop signals, worker UID/GID and
    readiness, persisted storage, tightly scoped backend network. Separate
-   approved ingress/TLS and explicit network/device destinations; do not make
+   approved ingress/TLS and explicit network/device destinations; the HTTPS
+   overlay is under review and native device egress remains separate. Do not make
    database or Redis reachable externally. Synthetic RC's port on a solely
    internal bridge was not usable; SSH forwarding was test-only.
 3. Managed SFTP commissioning: dedicated XFS with kernel byte/inode enforcement,

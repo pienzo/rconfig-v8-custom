@@ -21,9 +21,9 @@ if "$host_only"; then
     sudo test ! -e "$base"
     sudo test ! -L "$base"
     sudo /usr/bin/python3 -E -s -B docker/production/provision.py --check \
-        --app-url https://rconfig.example.invalid --timezone Europe/Rome
+        --app-url https://rconfig.example.invalid:18443 --timezone Europe/Rome
     sudo /usr/bin/python3 -E -s -B docker/production/provision.py --create \
-        --app-url https://rconfig.example.invalid --timezone Europe/Rome
+        --app-url https://rconfig.example.invalid:18443 --timezone Europe/Rome
 else
     test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
     test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"

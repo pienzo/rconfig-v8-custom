@@ -30,7 +30,19 @@ productionRequire(PHP_SAPI === 'cli' && ($argv ?? []) === [__FILE__, $role]
 
 try {
     require __DIR__ . '/config-contract.php';
-    $fingerprint = productionConfigFingerprint($root, ['RCONFIG_PRODUCTION_RUNTIME'], $managed);
+    $allowedAmbient = ['RCONFIG_PRODUCTION_RUNTIME'];
+    $https = getenv('RCONFIG_PRODUCTION_HTTPS');
+    if ($https === 'direct-v1') {
+        $bind = getenv('RCONFIG_HTTPS_BIND_IP');
+        $port = getenv('RCONFIG_HTTPS_PORT');
+        productionRequire($role === 'app' && is_string($bind)
+            && filter_var($bind, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+            && (int) explode('.', $bind)[0] > 0 && (int) explode('.', $bind)[0] < 224
+            && is_string($port) && preg_match('/\A[1-9][0-9]{0,4}\z/D', $port) === 1
+            && (int) $port <= 65535, 'explicit HTTPS bind and port required');
+        $allowedAmbient = array_merge($allowedAmbient, ['RCONFIG_PRODUCTION_HTTPS', 'RCONFIG_HTTPS_BIND_IP', 'RCONFIG_HTTPS_PORT']);
+    }
+    $fingerprint = productionConfigFingerprint($root, $allowedAmbient, $managed);
     if ($managed) {
         $approval = '/run/secrets/managed_runtime_approval';
         $expectedApproval = "managed-production-v1\n" . $fingerprint . "\n";
@@ -77,6 +89,12 @@ try {
     $app->make(Kernel::class)->bootstrap();
     productionRequire(! $app->configurationIsCached() && $app->environmentFile() === '.env'
         && hash_file('sha256', $root . '/.env') === $fingerprint, 'protected dotenv selection');
+
+    if ($https === 'direct-v1') {
+        $origin = parse_url((string) config('app.url'));
+        productionRequire(is_array($origin) && ($origin['scheme'] ?? null) === 'https'
+            && (string) ($origin['port'] ?? 443) === $port, 'HTTPS published port must match APP_URL');
+    }
 
     // Verify the effective configuration, not just its on-disk input.
     productionRequire(config('app.env') === 'production' && config('app.debug') === false
