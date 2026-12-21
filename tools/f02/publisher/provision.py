@@ -119,7 +119,7 @@ def require_supported_os(os_release):
             [['VERSION_ID="12"'], ['VERSION_ID="13"']])
 
 
-def provision(path, listen, port):
+def provision(path, listen, port, *, check_only=False):
     require(os.geteuid() == 0 and re.fullmatch(r"/[A-Za-z0-9_./-]+", path)
             and os.path.normpath(path) == path and path != "/")
     address = ipaddress.ip_address(listen)
@@ -159,6 +159,9 @@ def provision(path, listen, port):
         runtime = Path("/run/sshd")
         st = runtime.lstat()
         require(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022)
+
+        if check_only:
+            return
 
         publisher = config["publisher_uid"]
         publisher_gid = config["publisher_gid"]
@@ -231,12 +234,14 @@ LogLevel ERROR
 
 def main():
     try:
-        require(os.geteuid() == 0 and len(sys.argv) == 5 and sys.argv[1] == "--apply-offline"
+        require(os.geteuid() == 0 and len(sys.argv) == 5 and sys.argv[1] in ("--check-offline", "--apply-offline")
                 and re.fullmatch(r"[1-9][0-9]{3,4}", sys.argv[4]))
         protected_install()
         trusted_source(__file__)
-        provision(sys.argv[2], sys.argv[3], int(sys.argv[4]))
-        print("F02 offline SFTP layout prepared; listener NOT started.")
+        check_only = sys.argv[1] == "--check-offline"
+        provision(sys.argv[2], sys.argv[3], int(sys.argv[4]), check_only=check_only)
+        print("F02 offline SFTP preflight passed (no layout written)." if check_only else
+              "F02 offline SFTP layout prepared; listener NOT started.")
         return 0
     except (OSError, ValueError, UnicodeError, RecursionError, Refused, KeyError,
             TypeError, AttributeError, subprocess.SubprocessError):

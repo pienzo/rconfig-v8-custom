@@ -263,7 +263,7 @@ def quota_limits(value):
             and type(value["hard_inodes"]) is int and 1 <= value["hard_inodes"] <= 9223372036854775807)
 
 
-def quota_guard(root, config, devices, device, upload, publication):
+def quota_policy(root, devices):
     policy = decode(bounded_read(root, "quota.json", 131072, 0, 0o600))
     require(set(policy) == {"version", "publisher", "devices"}
             and type(policy["version"]) is int and policy["version"] == 1
@@ -276,13 +276,19 @@ def quota_guard(root, config, devices, device, upload, publication):
                 and entry["device"] not in limits)
         limits[entry["device"]] = {k: entry[k] for k in ("hard_bytes", "hard_inodes")}
         quota_limits(limits[entry["device"]])
-    require(set(limits) == set(devices) and device in limits)
+    require(set(limits) == set(devices))
+    return policy["publisher"], limits
+
+
+def quota_guard(root, config, devices, device, upload, publication):
+    publisher_limit, limits = quota_policy(root, devices)
+    require(device in limits)
     sender = devices[device]["uploader_uid"]
     publisher = config["publisher_uid"]
     # Aggregate publisher cap covers private copies, published files and
     # claims. Sender cap covers all files/inodes charged to its dedicated UID.
     subjects = [(sender, pwd.getpwuid(sender).pw_gid, limits[device], upload),
-                (publisher, config["publisher_gid"], policy["publisher"], publication)]
+                (publisher, config["publisher_gid"], publisher_limit, publication)]
     for uid, gid, expected, extra in subjects:
         actual = quota_snapshot(root, uid, gid)
         require(type(actual) is dict
@@ -297,6 +303,24 @@ def quota_guard(root, config, devices, device, upload, publication):
                     and actual["hard_inodes"] - actual["used_inodes"] >= 4)
 
 
+def volume_guard(root, extra_bytes=0):
+    policy = decode(bounded_read(root, "storage.json", MAX_RECORD, 0, 0o600))
+    require(set(policy) == {"version", "minimum_free_bytes", "minimum_free_inodes"}
+            and type(policy["version"]) is int and policy["version"] == 1)
+    for key, floor in (("minimum_free_bytes", 64 * 1024 * 1024), ("minimum_free_inodes", 128)):
+        require(type(policy[key]) is int and floor <= policy[key] <= 9223372036854775807)
+    require(dedicated_storage(root))
+    usage = os.fstatvfs(root)
+    # f_bavail excludes filesystem-reserved blocks; f_favail is the
+    # available inode count. Unknown/unusable accounting fails closed.
+    require(usage.f_frsize > 0 and usage.f_bavail >= 0 and usage.f_favail >= 0
+            and usage.f_files > 0
+            and not usage.f_flag & os.ST_RDONLY
+            and usage.f_bavail * usage.f_frsize >= policy["minimum_free_bytes"] + extra_bytes
+            and usage.f_favail >= policy["minimum_free_inodes"] + 8)
+    return policy, usage
+
+
 def storage_guard(path, device, extra_bytes=0, upload=0, publication=0):
     """Read-only admission headroom guard, never a hard quota or cleanup."""
     require(os.geteuid() == 0 and type(device) is int and device > 0
@@ -306,12 +330,7 @@ def storage_guard(path, device, extra_bytes=0, upload=0, publication=0):
             and upload + publication == extra_bytes)
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)
-        policy = decode(bounded_read(root, "storage.json", MAX_RECORD, 0, 0o600))
-        require(set(policy) == {"version", "minimum_free_bytes", "minimum_free_inodes"}
-                and type(policy["version"]) is int and policy["version"] == 1)
-        for key, floor in (("minimum_free_bytes", 64 * 1024 * 1024), ("minimum_free_inodes", 128)):
-            require(type(policy[key]) is int and floor <= policy[key] <= 9223372036854775807)
-        require(dedicated_storage(root))
+        volume_guard(root, extra_bytes)
         grants = directory(stack, root, "grants", owner=0)
         config, devices = load_bindings(root, grants)
         selected = devices.get(device)
@@ -329,14 +348,6 @@ def storage_guard(path, device, extra_bytes=0, upload=0, publication=0):
         require(all(os.fstat(fd).st_dev == filesystem for fd in (
             grants, claims, quarantine, jail, incoming, delivery, published, final, private
         )))
-        usage = os.fstatvfs(root)
-        # f_bavail excludes filesystem-reserved blocks; f_favail is the
-        # available inode count. Unknown/unusable accounting fails closed.
-        require(usage.f_frsize > 0 and usage.f_bavail >= 0 and usage.f_favail >= 0
-                and usage.f_files > 0
-                and not usage.f_flag & os.ST_RDONLY
-                and usage.f_bavail * usage.f_frsize >= policy["minimum_free_bytes"] + extra_bytes
-                and usage.f_favail >= policy["minimum_free_inodes"] + 8)
         quota_guard(root, config, devices, device, upload, publication)
 
 
