@@ -3,7 +3,7 @@
 namespace App\Services\Staging;
 
 /**
- * Fail-closed gate for the exact, separate, unprivileged synthetic container.
+ * Fail-closed gate for explicit, separate, unprivileged bootstrap profiles.
  *
  * This only verifies local PHP/configuration/filesystem invariants. A future
  * one-shot operator entrypoint MUST separately prove image identity, isolated
@@ -11,12 +11,10 @@ namespace App\Services\Staging;
  */
 final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
 {
-    private const ADMIN_FILE = '/run/secrets/staging_admin_password';
-
     private readonly string|false $initialEnvFingerprint;
     private readonly string $initialKeyFingerprint;
 
-    public function __construct()
+    public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging)
     {
         $env = base_path('.env');
         $key = config('app.key');
@@ -46,15 +44,15 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
             || posix_geteuid() !== 1000
             || posix_getegid() !== 33
             || getenv('IS_DOCKER') !== 'true'
-            || getenv('RCONFIG_STAGING_BOOTSTRAP') !== 'core-synthetic-v1'
+            || ! $this->profileIdentityValid()
             || config('app.env') !== 'production'
             || config('app.debug') !== false
             || config('database.default') !== 'mysql'
             || config('database.connections.mysql.driver') !== 'mysql'
             || config('database.connections.mysql.host') !== 'db'
             || (string) config('database.connections.mysql.port') !== '3306'
-            || config('database.connections.mysql.database') !== 'rconfig_staging'
-            || config('database.connections.mysql.username') !== 'rconfig_staging'
+            || config('database.connections.mysql.database') !== $this->profile->database()
+            || config('database.connections.mysql.username') !== $this->profile->databaseUser()
             || (string) config('database.connections.mysql.unix_socket') !== ''
             || ! $this->redisIndicesValid()
             || config('queue.default') !== 'redis'
@@ -93,7 +91,7 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
             || preg_match('/\Abase64:[A-Za-z0-9+\/]{43}=\z/D', $key) !== 1
             || $this->initialEnvFingerprint === false
             || ! $this->protectedFile(base_path('.env'))
-            || ! $this->protectedFile(self::ADMIN_FILE)) {
+            || ! $this->protectedFile($this->profile->adminFile())) {
             return false;
         }
 
@@ -106,13 +104,15 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
 
     public function attemptClaimed(): bool
     {
-        if (! $this->permitted()) {
+        if (! $this->permitted()
+            || ($this->profile === BootstrapProfile::Production
+                && getenv('RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL') !== 'operator-reviewed-v1')) {
             return false;
         }
 
         $storage = storage_path();
-        $attempt = $storage . '/.staging-bootstrap-attempt';
-        $marker = $storage . '/.staging-bootstrap-complete';
+        $attempt = $storage . '/' . $this->profile->attemptDirectory();
+        $marker = $storage . '/' . $this->profile->completionMarker();
         clearstatcache(true, $attempt);
         $mode = @fileperms($attempt);
 
@@ -127,6 +127,7 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
             && filegroup($attempt) === 33
             && $mode !== false
             && ($mode & 0777) === 0700
+            && $this->profile->foreignMarkersAbsent($storage)
             && is_writable($attempt)
             && ! file_exists($marker)
             && ! is_link($marker);
@@ -138,7 +139,7 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
             return null;
         }
 
-        $value = @file_get_contents(self::ADMIN_FILE);
+        $value = @file_get_contents($this->profile->adminFile());
 
         if (! is_string($value)
             || preg_match('/\A[0-9a-fA-F]{64}\n\z/D', $value) !== 1) {
@@ -157,7 +158,7 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
         $storage = storage_path();
         $data = $storage . '/app/rconfig/data';
         $cache = base_path('bootstrap/cache');
-        $marker = $storage . '/.staging-bootstrap-complete';
+        $marker = $storage . '/' . $this->profile->completionMarker();
         clearstatcache(true, $data);
 
         if ($storage !== base_path('storage')
@@ -165,6 +166,7 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
             || is_link($storage)
             || realpath($storage) !== $storage
             || ! is_writable($storage)
+            || ! $this->profile->foreignMarkersAbsent($storage)
             || ! is_dir($data)
             || is_link($data)
             || (fileperms($data) & 0777) !== 0750
@@ -188,6 +190,65 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
         }
 
         return $this->permitted();
+    }
+
+    private function profileIdentityValid(): bool
+    {
+        if ($this->profile === BootstrapProfile::Staging) {
+            return getenv('RCONFIG_STAGING_BOOTSTRAP') === 'core-synthetic-v1'
+                && getenv('RCONFIG_PRODUCTION_BOOTSTRAP') === false;
+        }
+
+        if (getenv('RCONFIG_PRODUCTION_BOOTSTRAP') !== 'production-first-install-v1'
+            || getenv('RCONFIG_STAGING_BOOTSTRAP') !== false
+            || config('app.force_https') !== true
+            || ! str_starts_with((string) config('app.url'), 'https://')
+            || config('session.secure') !== true) {
+            return false;
+        }
+
+        foreach ([
+            'external-backups.runtime_enabled',
+            'external-backups.queue_enabled',
+            'external-backups.receipt_acceptance_enabled',
+            'external-backups.finalization_approved',
+            'external-backups.trusted_delivery_required',
+            'external-backups.catchup_enabled',
+            'custom-backup-notifications.enabled',
+            'custom-backup-notifications.local_presence_enabled',
+            'rconfig-native-backup-notifications.enabled',
+            'rconfig-telegram.enabled',
+            'rconfig-backup-email.enabled',
+            'rconfig-whatsapp.enabled',
+            'rconfig-whatsapp.policy_approved',
+            'rconfig-whatsapp.presence_policy_approved',
+            'local-backup-presence.runtime_enabled',
+            'local-backup-presence.queue_enabled',
+            'local-backup-presence.scheduler_enabled',
+            'local-backup-presence.dispatch_enabled',
+            'local-backup-presence.catchup_enabled',
+            'local-backup-presence.activation_api_enabled',
+            'local-backup-presence.manual_probe_enabled',
+            'local-backup-presence.manual_dispatch_enabled',
+            'local-backup-presence.manual_api_enabled',
+        ] as $flag) {
+            if (config($flag) !== false) {
+                return false;
+            }
+        }
+
+        foreach ([
+            'external-backups.intake_root',
+            'external-backups.publisher_public_key',
+            'external-backups.receipt_hmac_key',
+            'external-backups.catchup_epoch',
+        ] as $key) {
+            if (config($key) !== '') {
+                return false;
+            }
+        }
+
+        return config('local-backup-presence.roots') === [];
     }
 
     private function protectedFile(string $path): bool

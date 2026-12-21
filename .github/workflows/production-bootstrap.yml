@@ -1,0 +1,55 @@
+name: Production first-install candidate (disposable)
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'app/Services/Staging/**'
+      - 'compose.production*.yaml'
+      - 'docker/production/**'
+      - 'docker/staging/redis-init.sh'
+      - 'database/migrations/**'
+      - 'tests/staging/integration/production-bootstrap.sh'
+      - '.github/workflows/production-bootstrap.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write # Buildx layer cache only.
+
+concurrency:
+  group: production-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bootstrap:
+    name: Real isolated first-install and sealed administrator
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
+      RCONFIG_DB_IMAGE: mariadb:10.11
+      RCONFIG_REDIS_IMAGE: redis:7-alpine
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.RCONFIG_APP_IMAGE }}
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=production-bootstrap
+          cache-to: type=gha,mode=max,scope=production-bootstrap
+      - name: Run disposable production-profile bootstrap (no app roles or ingress)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-bootstrap.sh
+          bash tests/staging/integration/production-bootstrap.sh

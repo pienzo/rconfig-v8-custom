@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Disposable hosted-runner integration only. Never invoke on an operator VM.
+set -euo pipefail
+test "${GITHUB_ACTIONS:-}" = true
+test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+test "${RCONFIG_APP_IMAGE:-}" = rconfig-custom-ci:production-bootstrap
+test "${RCONFIG_DB_IMAGE:-}" = mariadb:10.11
+test "${RCONFIG_REDIS_IMAGE:-}" = redis:7-alpine
+test -z "$(docker ps -aq --filter label=com.docker.compose.project=rconfig-v8-custom)"
+if docker network inspect rconfig-v8-custom_backend >/dev/null 2>&1; then
+    echo "Unexpected existing candidate network" >&2
+    exit 1
+fi
+for volume in db_data redis_data storage; do
+    if docker volume inspect "rconfig-v8-custom_$volume" >/dev/null 2>&1; then
+        echo "Unexpected existing candidate volume" >&2
+        exit 1
+    fi
+done
+sudo test ! -e /etc/rconfig-v8-custom
+sudo test ! -L /etc/rconfig-v8-custom
+test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
+
+compose() {
+    sudo env RCONFIG_APP_IMAGE="$RCONFIG_APP_IMAGE" RCONFIG_DB_IMAGE="$RCONFIG_DB_IMAGE" \
+        RCONFIG_REDIS_IMAGE="$RCONFIG_REDIS_IMAGE" docker compose --env-file /dev/null \
+        -f compose.production.yaml -f compose.production-bootstrap.yaml \
+        --profile infra --profile bootstrap "$@"
+}
+run_bootstrap() {
+    compose run --rm --no-deps -T "$@"
+}
+refuse() {
+    local expected="$1"
+    shift
+    local output status=0
+    output="$(run_bootstrap "$@" 2>&1)" || status=$?
+    test "$status" -ne 0
+    grep -Fq -- "$expected" <<<"$output"
+    echo "Expected refusal: $expected"
+}
+
+# The hosted runner is disposable. Retain all state until the runner expires
+# (no destructive cleanup, even on failure). No host credentials are used.
+sudo /usr/bin/python3 -B docker/production/provision.py --check \
+    --app-url https://rconfig.example.invalid --timezone Europe/Rome
+sudo /usr/bin/python3 -B docker/production/provision.py --create \
+    --app-url https://rconfig.example.invalid --timezone Europe/Rome
+test "$(sudo cat /etc/rconfig-v8-custom/provisioned-v1)" = production-config-v1
+docker pull "$RCONFIG_DB_IMAGE"
+docker pull "$RCONFIG_REDIS_IMAGE"
+compose config --format json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+assert c["name"] == "rconfig-v8-custom"
+assert set(c["services"]) == {"db", "redis", "bootstrap"}
+assert c["networks"]["backend"]["internal"] is True
+b = c["services"]["bootstrap"]
+assert b["user"] == "1000:33" and b["read_only"]
+assert b["cap_drop"] == ["ALL"]
+assert b["command"] == ["--check"]
+assert b["pull_policy"] == "never" and b["restart"] == "no"
+for service in c["services"].values():
+    assert not service.get("ports")
+    assert set(service["networks"]) == {"backend"}
+assert {s["source"] for s in b["secrets"]} == {"admin_password"}
+print("PRODUCTION_BOOTSTRAP_COMPOSE_CONTRACT=PASS")
+'
+compose up -d --wait --wait-timeout 180 db redis
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
+
+# Actual image preflight and rejection of a forbidden ambient override and
+# an unapproved migration. A second fresh check proves no tables were created.
+run_bootstrap bootstrap | grep -Fx 'PRODUCTION_BOOTSTRAP_PREFLIGHT (NO MIGRATIONS OR ACCOUNT CHANGES)'
+refuse 'explicit operator approval required' bootstrap --apply
+refuse 'ambient configuration override' \
+    -e APP_DEBUG=true -e RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL=operator-reviewed-v1 bootstrap --apply
+run_bootstrap bootstrap | grep -Fx 'PRODUCTION_BOOTSTRAP_PREFLIGHT (NO MIGRATIONS OR ACCOUNT CHANGES)'
+
+run_bootstrap -e RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL=operator-reviewed-v1 bootstrap --apply |
+    grep -Fx 'PRODUCTION_BOOTSTRAP_OK (NO APPLICATION ROLES STARTED)'
+refuse 'previous bootstrap attempt exists; recovery required' \
+    -e RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL=operator-reviewed-v1 bootstrap --apply
+refuse 'previous bootstrap attempt exists; recovery required' bootstrap
+
+# Independent database/credential/marker verification in a one-shot container.
+# No HTTP or worker processes and no secret values in stdout.
+run_bootstrap --entrypoint php bootstrap -r '
+require "vendor/autoload.php";
+Illuminate\Support\Env::disablePutenv();
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$p = App\Services\Staging\BootstrapProfile::Production;
+$state = new App\Services\Staging\StagingBootstrapStateService($p);
+$password = trim(file_get_contents($p->adminFile()));
+if (!$state->hasCompleteMigrationLedger() || !$state->isSealed($password)
+    || (new App\Services\Staging\SealDefaultAdminService($p))->ready()
+    || file_get_contents(storage_path($p->completionMarker())) !== $p->completionContent()
+    || (fileperms(storage_path($p->attemptDirectory())) & 0777) !== 0700
+    || !$p->foreignMarkersAbsent(storage_path())) {
+    exit(1);
+}
+echo "PRODUCTION_ADMIN_LEDGER_AND_MARKERS=PASS\n";
+'
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
+test "$(compose ps --status running --services | sort | paste -sd ' ' -)" = "db redis"
+echo "PRODUCTION_FIRST_INSTALL_INTEGRATION=PASS"

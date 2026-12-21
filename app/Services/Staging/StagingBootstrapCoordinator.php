@@ -6,12 +6,14 @@ namespace App\Services\Staging;
  * Dormant ordering/failure policy for a future operator-triggered bootstrap.
  *
  * This class has no command, container entrypoint, Compose profile or concrete
- * migration adapter. The caller MUST independently enforce synthetic identity,
+ * migration adapter. The caller MUST independently enforce explicit profile identity,
  * the exact storage volume, network egress, a tested recovery checkpoint and
  * protected credentials before invoking it.
  */
 final class StagingBootstrapCoordinator
 {
+    public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging) {}
+
     public function run(string $storage, StagingBootstrapStages $stages): bool
     {
         // First preflight is read-only. Do not claim persistent storage when
@@ -22,7 +24,7 @@ final class StagingBootstrapCoordinator
 
         // This atomic directory is a never-reused attempt record. It is NOT
         // cleaned up after failure, a process crash or even after success.
-        if (! (new StagingBootstrapAttemptGuard)->claim($storage)) {
+        if (! (new StagingBootstrapAttemptGuard($this->profile))->claim($storage)) {
             return false;
         }
 
@@ -40,6 +42,6 @@ final class StagingBootstrapCoordinator
 
         // Only this final stage may publish the success marker. It is
         // no-clobber and atomic on a single filesystem.
-        return (new StagingBootstrapCompletionMarker)->publish($storage);
+        return (new StagingBootstrapCompletionMarker($this->profile))->publish($storage);
     }
 }

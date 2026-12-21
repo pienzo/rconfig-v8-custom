@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Hash;
 use RuntimeException;
 
 /**
- * One-time synthetic staging gate. NEVER use against a production deployment.
+ * One-time first-install seal; synthetic profile is the default.
  *
  * This only seals the known Core first-install rows after migrations, while
  * Apache/Horizon/scheduler are still stopped. It does not migrate any schema.
@@ -16,7 +16,7 @@ final class SealDefaultAdminService
 {
     private const SEED_ADMIN_HASH = '$2y$10$ZF3AXzM/N/xduWF0CQiswOaHYh6EwiNcWJ8AUp.7xv0qDcfLvVsGi';
 
-    private const SAFE_ADMIN_EMAIL = 'staging-admin@example.invalid';
+    public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging) {}
 
     /**
      * Read-only preflight for the exact first-install Core records.
@@ -46,8 +46,8 @@ final class SealDefaultAdminService
             $hash = Hash::make($password);
 
             $userChanges = DB::table('users')->where('id', 1)->update([
-                'name' => 'Staging administrator',
-                'email' => self::SAFE_ADMIN_EMAIL,
+                'name' => $this->profile->adminName(),
+                'email' => $this->profile->adminEmail(),
                 'password' => $hash,
                 'updated_at' => now(),
             ]);
@@ -56,8 +56,8 @@ final class SealDefaultAdminService
                 'mail_host' => '127.0.0.1',
                 'mail_port' => 1025,
                 'mail_driver' => 'log',
-                'mail_from_email' => self::SAFE_ADMIN_EMAIL,
-                'mail_to_email' => self::SAFE_ADMIN_EMAIL,
+                'mail_from_email' => $this->profile->adminEmail(),
+                'mail_to_email' => $this->profile->adminEmail(),
                 'mail_authcheck' => 0,
                 'mail_username' => null,
                 'mail_password' => null,
@@ -70,12 +70,12 @@ final class SealDefaultAdminService
 
             if ($userChanges !== 1 || $settingChanges !== 1
                 || $admin === null || $settings === null
-                || $admin->email !== self::SAFE_ADMIN_EMAIL
+                || $admin->email !== $this->profile->adminEmail()
                 || ! Hash::check($password, (string) $admin->password)
                 || $settings->mail_host !== '127.0.0.1'
                 || $settings->mail_driver !== 'log'
                 || (int) $settings->phpDebugging !== 0) {
-                throw new RuntimeException('Staging first-install sealing verification failed.');
+                throw new RuntimeException('First-install sealing verification failed.');
             }
 
             return true;

@@ -13,13 +13,9 @@ namespace App\Services\Staging;
  */
 final class StagingBootstrapCompletionMarker
 {
-    private const MARKER = '.staging-bootstrap-complete';
-
-    private const ATTEMPT = '.staging-bootstrap-attempt';
-
     private const PREPARED = 'completion-marker.ready';
 
-    private const CONTENT = 'staging-bootstrap-v1';
+    public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging) {}
 
     public function publish(string $storage): bool
     {
@@ -28,12 +24,13 @@ final class StagingBootstrapCompletionMarker
             || ! is_dir($storage)
             || is_link($storage)
             || realpath($storage) !== $storage
-            || ! is_writable($storage)) {
+            || ! is_writable($storage)
+            || ! $this->profile->foreignMarkersAbsent($storage)) {
             return false;
         }
 
-        $attempt = $storage . '/' . self::ATTEMPT;
-        $marker = $storage . '/' . self::MARKER;
+        $attempt = $storage . '/' . $this->profile->attemptDirectory();
+        $marker = $storage . '/' . $this->profile->completionMarker();
         $prepared = $attempt . '/' . self::PREPARED;
 
         clearstatcache(true, $attempt);
@@ -68,7 +65,7 @@ final class StagingBootstrapCompletionMarker
 
         try {
             // The marker is nonsecret. Role preflight reads this exact value.
-            if (@fwrite($handle, self::CONTENT) !== strlen(self::CONTENT)
+            if (@fwrite($handle, $this->profile->completionContent()) !== strlen($this->profile->completionContent())
                 || ! @chmod($prepared, 0640)
                 || ! @fflush($handle)
                 || ! @fsync($handle)) {
