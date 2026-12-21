@@ -108,6 +108,51 @@ jobs can last up to 24 h), then stop Horizon and Apache before stopping the
 datastores. The 120-second Horizon stop grace is not a guarantee of safe
 termination with active jobs. Preserve the coordinated backup/recovery state.
 
+## Offline Managed SFTP host commissioning
+
+Issue #410 adds the fresh Debian 12/13 production host tooling to the same
+reviewed publisher implementation tested in staging (not an alternate SFTP
+service or new receipt authority). It is deliberately separate from Compose:
+the XFS filesystem, Unix UID quotas and isolated OpenSSH chroots live on the host.
+
+Before any host change, approve the separate XFS volume mounted at
+`/var/lib/rconfig-f02` (root:root 0755, protected ancestors), byte/inode quota
+enforcement and sizing, dedicated publisher/sender accounts, exclusion from
+ordinary SSH and all interactive logins, root-only bindings, per-sender public
+keys, signing and host keys, and the explicit private listener address/port.
+Use the exact schemas and permissions in
+[the publisher runbook](../../tools/f02/publisher/README.md).
+The OS-supplied SSH runtime directory, OpenSSH, Python, compiler and kernel
+headers must be available. Preserve existing identity/grant/claim data: this
+procedure is for a **fresh** volume and tool installation only, not upgrade
+or recovery. Do not copy private keys into Git or the release archive.
+
+After independently verifying the release source and installing it into a
+root-owned, non-group/world-writable directory, use the following command forms
+one at a time (reviewed source is the working directory):
+
+```text
+/usr/bin/python3 -E -s -B tools/f02/publisher/install.py --check
+/usr/bin/python3 -E -s -B tools/f02/publisher/install.py --apply-offline
+/usr/bin/python3 -E -s -B /usr/local/lib/rconfig-f02/commission.py --check <approved-IP> <approved-port>
+/usr/bin/python3 -E -s -B /usr/local/lib/rconfig-f02/commission.py --apply-offline <approved-IP> <approved-port>
+```
+
+The installer copies only reviewed modules and the two dormant unit templates,
+compiles the existing C probe, and writes the root-only `installed-v1` marker.
+No package install, daemon reload, account changes, quota changes, format,
+overwrite, enable, start or cleanup. The install check verifies source,
+destinations and required executables, not successful compilation; apply does
+the local compile. The commissioning check repeats the actual provisioner input
+checks and verifies dedicated storage, reserves, aggregate hard-byte-limit budget
+and the native XFS quota state for every enrolled UID. Apply builds the existing
+chroots and verifies all selected paths and live quotas again, then writes
+`commissioned-v1` (root:root 0400). The additional marker is not a listener,
+network/firewall, actual sender, receipt or release approval. A partial failure
+must be reconciled privately; never auto-remove or overwrite files or re-run
+against partially created state. No application role, controller pin or timer
+approval is created here. Runtime configuration and approvals are next.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual

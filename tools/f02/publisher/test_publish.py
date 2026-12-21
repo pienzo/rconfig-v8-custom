@@ -16,7 +16,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+import commission
 import controller
+import install
 import provision
 from publish import Refused
 
@@ -322,6 +324,48 @@ class PublisherTest(unittest.TestCase):
             with self.subTest(content=content), self.assertRaises(Refused):
                 provision.require_supported_os(content)
 
+    def test_offline_host_tool_install(self):
+        source = self.make_dir("reviewed-source", 0, 0, 0o755)
+        (source / "systemd").mkdir()
+        for name in install.MODULES:
+            shutil.copyfile(SCRIPT.parent / name, source / name)
+        for name in install.UNITS:
+            shutil.copyfile(SCRIPT.parent / "systemd" / name, source / "systemd" / name)
+        units = self.make_dir("systemd-units", 0, 0, 0o755)
+        destination = self.root / "installed"
+        install.install(source, destination, units, check_only=True)
+        self.assertFalse(destination.exists())
+        self.assertEqual(list(units.iterdir()), [])
+        occupied = units / install.UNITS[0]
+        occupied.write_bytes(b"existing")
+        with self.assertRaises(Refused):
+            install.install(source, destination, units, check_only=False)
+        self.assertFalse(destination.exists())
+        self.assertEqual(occupied.read_bytes(), b"existing")
+        occupied.unlink()
+        (source / "controller.py").chmod(0o666)
+        with self.assertRaises(Refused):
+            install.install(source, destination, units, check_only=False)
+        self.assertFalse(destination.exists())
+        (source / "controller.py").chmod(0o644)
+        install.install(source, destination, units, check_only=False)
+        for name in install.MODULES:
+            self.assertEqual((destination / name).read_bytes(), (source / name).read_bytes())
+            self.assertEqual((destination / name).stat().st_uid, 0)
+            self.assertEqual(stat.S_IMODE((destination / name).stat().st_mode), 0o644)
+        for name in install.UNITS:
+            self.assertEqual((units / name).read_bytes(), (source / "systemd" / name).read_bytes())
+            self.assertEqual(stat.S_IMODE((units / name).stat().st_mode), 0o644)
+        probe = destination / "f02-quota-probe"
+        self.assertEqual(stat.S_IMODE(probe.stat().st_mode), 0o755)
+        self.assertEqual(probe.stat().st_uid, 0)
+        self.assertEqual((destination / "installed-v1").read_bytes(), install.MARKER)
+        self.assertEqual(stat.S_IMODE((destination / "installed-v1").stat().st_mode), 0o400)
+        before = probe.stat().st_ino
+        with self.assertRaises(Refused):
+            install.install(source, destination, units, check_only=False)
+        self.assertEqual(probe.stat().st_ino, before)
+
     def test_provisioned_jails_with_real_sftp_grants_and_session_lock(self):
         # Fresh layout, separate actual Unix accounts; never a host listener.
         root = self.make_dir("provisioned-fixture", 0, 0, 0o755)
@@ -366,7 +410,53 @@ class PublisherTest(unittest.TestCase):
             provision.provision(str(root), "127.0.0.1", 2233)
         second.write_bytes(original)
         self.assertFalse(any((root / name).exists() for name in provision.NEW_PATHS))
-        provision.provision(str(root), "127.0.0.1", 2233)
+        provision.provision(str(root), "127.0.0.1", 2233, check_only=True)
+        self.assertFalse(any((root / name).exists() for name in provision.NEW_PATHS))
+        # Commissioning uses the same real layout creation. Only a separate
+        # mount and successful kernel quota query are simulated in this fixture.
+        commissioning_storage = {"version": 1, "minimum_free_bytes": 64 * 1024 * 1024,
+                                 "minimum_free_inodes": 128}
+        commissioning_quota = {"version": 1,
+                               "publisher": {"hard_bytes": 64 * 1024 * 1024, "hard_inodes": 1024},
+                               "devices": [{"device": device, "hard_bytes": 32 * 1024 * 1024,
+                                            "hard_inodes": 512} for _, device, _ in principals]}
+        self.write(root / "storage.json", json.dumps(commissioning_storage).encode(), 0, 0, 0o600)
+        self.write(root / "quota.json", json.dumps(commissioning_quota).encode(), 0, 0, 0o600)
+        with self.assertRaises(Refused):
+            commission.commission(root, "127.0.0.1", 2233, check_only=False)
+        self.assertFalse(any((root / name).exists() for name in provision.NEW_PATHS))
+        quota_by_uid = {uid: {"hard_bytes": 32 * 1024 * 1024, "hard_inodes": 512,
+                              "used_bytes": 0, "used_inodes": 0} for uid, _, _ in principals}
+        quota_by_uid[publisher] = dict(commissioning_quota["publisher"], used_bytes=0, used_inodes=0)
+        with patch.object(controller, "dedicated_storage", return_value=True), \
+                patch.object(controller, "quota_snapshot", side_effect=lambda fd, uid, gid: quota_by_uid[uid]):
+            quota_by_uid[2103]["hard_inodes"] = 0
+            with self.assertRaises(Refused):
+                commission.commission(root, "127.0.0.1", 2233, check_only=False)
+            self.assertFalse(any((root / name).exists() for name in provision.NEW_PATHS))
+            quota_by_uid[2103]["hard_inodes"] = 512
+            oversized = dict(commissioning_quota, publisher={"hard_bytes": 2**62, "hard_inodes": 1024})
+            (root / "quota.json").write_text(json.dumps(oversized))
+            with self.assertRaises(Refused):
+                commission.commission(root, "127.0.0.1", 2233, check_only=False)
+            (root / "quota.json").write_text(json.dumps(commissioning_quota))
+            (root / "automation.json").write_bytes(b"{}")
+            with self.assertRaises(Refused):
+                commission.commission(root, "127.0.0.1", 2233, check_only=False)
+            (root / "automation.json").unlink()
+            commission.commission(root, "127.0.0.1", 2233, check_only=True)
+            self.assertFalse(any((root / name).exists() for name in provision.NEW_PATHS))
+            commission.commission(root, "127.0.0.1", 2233, check_only=False)
+            with self.assertRaises(Refused):
+                commission.commission(root, "127.0.0.1", 2233, check_only=False)
+        self.assertEqual((root / "commissioned-v1").read_bytes(), commission.MARKER)
+        self.assertEqual(stat.S_IMODE((root / "commissioned-v1").stat().st_mode), 0o400)
+        self.assertTrue(all(not (root / name).exists() for name in commission.FORBIDDEN
+                            if name != "commissioned-v1"))
+        # Remove policies only in this throwaway fixture to retain the existing
+        # missing-policy refusal tests below.
+        (root / "storage.json").unlink()
+        (root / "quota.json").unlink()
         self.assertTrue((root / "provisioned-v1").is_file())
         a_jail = root / "quarantine/123"
         b_jail = root / "quarantine/124"
