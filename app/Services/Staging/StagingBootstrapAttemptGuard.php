@@ -11,9 +11,7 @@ namespace App\Services\Staging;
  */
 final class StagingBootstrapAttemptGuard
 {
-    private const ATTEMPT_DIRECTORY = '.staging-bootstrap-attempt';
-
-    private const COMPLETION_MARKER = '.staging-bootstrap-complete';
+    public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging) {}
 
     /**
      * Claim a never-reused attempt slot. A crash leaves the directory in place.
@@ -31,12 +29,13 @@ final class StagingBootstrapAttemptGuard
             || ! is_dir($storage)
             || is_link($storage)
             || realpath($storage) !== $storage
-            || ! is_writable($storage)) {
+            || ! is_writable($storage)
+            || ! $this->profile->foreignMarkersAbsent($storage)) {
             return false;
         }
 
-        $attempt = $storage . '/' . self::ATTEMPT_DIRECTORY;
-        $completed = $storage . '/' . self::COMPLETION_MARKER;
+        $attempt = $storage . '/' . $this->profile->attemptDirectory();
+        $completed = $storage . '/' . $this->profile->completionMarker();
 
         // file_exists() alone misses dangling symlinks. Never unlink, repair,
         // overwrite or recycle either record, including after a failed run.

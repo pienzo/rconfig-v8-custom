@@ -13,10 +13,20 @@ use Illuminate\Support\Facades\Schema;
  */
 final class StagingBootstrapStateService
 {
+    public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging) {}
+
     public function isFresh(): bool
     {
         // The host preflight runs first, but the container must recheck just
         // before the one-shot attempt is claimed. Only use a dedicated schema.
+        if ($this->profile === BootstrapProfile::Production) {
+            $identity = DB::selectOne('SELECT DATABASE() AS schema_name, CURRENT_USER() AS account_name');
+            if ($identity === null || $identity->schema_name !== $this->profile->database()
+                || ! str_starts_with((string) $identity->account_name, $this->profile->databaseUser() . '@')) {
+                return false;
+            }
+        }
+
         $result = DB::selectOne('SELECT COUNT(*) AS table_count FROM information_schema.tables WHERE table_schema = DATABASE()');
 
         if ($result === null || (int) $result->table_count !== 0) {
@@ -30,7 +40,7 @@ final class StagingBootstrapStateService
     public function isMigrated(): bool
     {
         return $this->hasCompleteMigrationLedger()
-            && (new SealDefaultAdminService)->ready();
+            && (new SealDefaultAdminService($this->profile))->ready();
     }
 
     public function isSealed(string $password): bool
@@ -47,15 +57,15 @@ final class StagingBootstrapStateService
 
         return $admin !== null
             && $settings !== null
-            && $admin->name === 'Staging administrator'
-            && $admin->email === 'staging-admin@example.invalid'
+            && $admin->name === $this->profile->adminName()
+            && $admin->email === $this->profile->adminEmail()
             && strcasecmp((string) $admin->role, 'Admin') === 0
             && Hash::check($password, (string) $admin->password)
             && $settings->mail_host === '127.0.0.1'
             && (int) $settings->mail_port === 1025
             && $settings->mail_driver === 'log'
-            && $settings->mail_from_email === 'staging-admin@example.invalid'
-            && $settings->mail_to_email === 'staging-admin@example.invalid'
+            && $settings->mail_from_email === $this->profile->adminEmail()
+            && $settings->mail_to_email === $this->profile->adminEmail()
             && (int) $settings->mail_authcheck === 0
             && $settings->mail_username === null
             // Both SQL NULL and an empty string carry no SMTP credential.

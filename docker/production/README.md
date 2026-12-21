@@ -39,6 +39,38 @@ does not authenticate image origin on its own. It reuses the already tested
 secret-only Redis loader. Do not start production infrastructure until the
 remaining installation gates are implemented and the target reviewed.
 
+## Explicit first-install bootstrap overlay
+
+Issue #406 introduces `compose.production-bootstrap.yaml` and the separate
+production CLI driver. This is a review candidate, not an installed release.
+The shared first-install primitives now use an explicit profile; existing
+synthetic callers retain the staging profile. The production profile accepts
+only the exact provisioned dotenv format, HTTPS origin, locked-down feature
+flags, unprivileged UID 1000:GID 33, log-only mail and protected administrator
+secret. Fresh dedicated schema and both empty Redis DBs are checked before
+and after claiming the one-shot attempt. Before loading Laravel the driver also
+compares the persistent storage entries to the immutable image skeleton. Production uses
+`.production-bootstrap-attempt` and `.production-bootstrap-complete`; staging
+records cannot authorize production or vice versa. A failed/interrupted run
+must not be retried on the same state.
+
+The disposable hosted integration will exercise actual MariaDB migrations,
+strict admin replacement, mail sealing, and refusal without approval or on
+replay. The initial local login identity is
+`rconfig-admin@example.invalid`; the independently generated secret remains
+outside Git, mounted only in the bootstrap service. Do not mount it into
+Apache, Horizon or scheduler. Transfer the credential securely to the
+authorized operator and rotate after the first approved HTTPS login.
+
+After a separately reviewed host/image/volume/recovery preflight, the default
+bootstrap service command is `--check`; `--apply` additionally requires
+`RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL=operator-reviewed-v1` for that one-shot
+invocation. Compose must use the dedicated production project and protected
+external files. Never start the normal image default installer as an
+alternative. Neither a completion marker nor the config marker is proof of
+host isolation, TLS, a restore test, application readiness or release approval.
+No production role/port or managed sender is started by this overlay.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual
@@ -47,9 +79,9 @@ timer/revocation boundaries. Initial configuration is dormant by design;
 neither Managed nor Local Presence nor external notifications activate on
 installation.
 
-1. Production-specific one-shot bootstrap: exclusive fresh schema/Redis/storage,
-   protected admin credential and mail seal, atomic completion marker,
-   independently checked rollback/checkpoint, no default installer or rekey.
+1. Accept the production-specific one-shot bootstrap candidate (#406) in CI and
+   on the reviewed release VM; independent host/image/volume/recovery verification
+   and rollback remain required. No default installer or rekey.
 2. Versioned split-role Compose: correct stop signals, worker UID/GID and
    readiness, persisted storage, tightly scoped backend network. Separate
    approved ingress/TLS and explicit network/device destinations; do not make

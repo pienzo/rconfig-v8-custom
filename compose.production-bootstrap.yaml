@@ -1,0 +1,43 @@
+# Explicit one-shot production candidate overlay. No regular roles.
+# Combine with compose.production.yaml only after host/image/recovery review.
+name: rconfig-v8-custom
+
+services:
+  bootstrap:
+    profiles: [bootstrap]
+    image: ${RCONFIG_APP_IMAGE:?Set the reviewed local source-built application image}
+    pull_policy: never
+    restart: "no"
+    user: "1000:33"
+    working_dir: /var/www/html/rconfig
+    entrypoint: ["php", "/var/www/html/rconfig/docker/production/bootstrap.php"]
+    command: ["--check"]
+    stop_signal: SIGTERM
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RCONFIG_PRODUCTION_BOOTSTRAP: production-first-install-v1
+    volumes:
+      - type: bind
+        source: /etc/rconfig-v8-custom/config/.env
+        target: /var/www/html/rconfig/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: storage
+        target: /var/www/html/rconfig/storage
+    secrets:
+      - admin_password
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+      - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    networks: [backend]
+
+secrets:
+  admin_password:
+    file: /etc/rconfig-v8-custom/secrets/admin_password
+
+volumes:
+  storage:
