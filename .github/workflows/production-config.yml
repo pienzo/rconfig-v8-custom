@@ -1,0 +1,47 @@
+name: Production configuration candidate
+
+on:
+  pull_request:
+    paths:
+      - 'docker/production/**'
+      - 'docker/staging/redis-init.sh'
+      - 'compose.production.yaml'
+      - '.github/workflows/production-config.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provision-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test private configuration on disposable hosted runner
+        run: sudo /usr/bin/python3 -B -m unittest discover -s docker/production -v
+      - name: Validate infrastructure contract (no containers started)
+        env:
+          RCONFIG_DB_IMAGE: mariadb:10.11
+          RCONFIG_REDIS_IMAGE: redis:7-alpine
+        run: |
+          set -euo pipefail
+          docker compose --env-file /dev/null -f compose.production.yaml --profile infra config --format json |
+          python3 -c '
+          import json, sys
+          config = json.load(sys.stdin)
+          assert config["name"] == "rconfig-v8-custom"
+          assert set(config["services"]) == {"db", "redis"}
+          assert config["networks"]["backend"]["internal"] is True
+          for role in config["services"].values():
+              assert not role.get("ports")
+              assert role["pull_policy"] == "never"
+              assert role["restart"] == "no"
+              assert role["profiles"] == ["infra"]
+              assert set(role["networks"]) == {"backend"}
+          assert config["services"]["db"]["environment"]["MARIADB_DATABASE"] == "rconfig"
+          assert config["services"]["db"]["environment"]["MARIADB_USER"] == "rconfig_app"
+          print("PRODUCTION_INFRA_CONTRACT_OK (NO SERVICES STARTED)")
+          '
