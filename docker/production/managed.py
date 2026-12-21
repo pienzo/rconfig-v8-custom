@@ -212,16 +212,20 @@ def main():
         with stage("trusted production scripts"):
             for file in (Path(__file__).absolute(), Path(provision.__file__).absolute()):
                 protected(file)
-        with stage("trusted publisher tools"):
+        with stage("trusted publisher tools files"):
             for file in (TOOLS / "controller.py", TOOLS / "publish.py", TOOLS / "issue_grant.py",
-                         TOOLS / "installed-v1", Path("/usr/bin/openssl")):
+                         TOOLS / "installed-v1"):
                 protected(file)
+        with stage("trusted OpenSSL binary"):
+            protected(Path("/usr/bin/openssl"))
+        with stage("trusted publisher imports"):
             sys.path.insert(0, str(TOOLS))
             import publish
             import issue_grant
             import controller
-            require(read_config(TOOLS / "installed-v1", 128, 0o400, 0, publish) == "managed-host-tools-v1\n")
             controller.protected_install()
+        with stage("installed publisher marker"):
+            require(read_config(TOOLS / "installed-v1", 128, 0o400, 0, publish) == "managed-host-tools-v1\n")
         if args.check_config or args.prepare_config:
             require(args.container_id is None and args.image_id is None)
             with stage("managed configuration destination"):
