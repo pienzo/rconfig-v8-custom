@@ -1,0 +1,74 @@
+# Production candidate, infrastructure only. No application role or bootstrap.
+# The provisioning and release-image identity gates must precede any use.
+name: rconfig-v8-custom
+
+services:
+  db:
+    profiles: [infra]
+    image: ${RCONFIG_DB_IMAGE:?Set the reviewed local MariaDB image reference}
+    pull_policy: never
+    restart: "no"
+    environment:
+      MARIADB_DATABASE: rconfig
+      MARIADB_USER: rconfig_app
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/mariadb_root_password
+      MARIADB_PASSWORD_FILE: /run/secrets/mariadb_app_password
+    secrets:
+      - mariadb_root_password
+      - mariadb_app_password
+    volumes:
+      - db_data:/var/lib/mysql
+    networks: [backend]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 90s
+
+  redis:
+    profiles: [infra]
+    image: ${RCONFIG_REDIS_IMAGE:?Set the reviewed local Redis image reference}
+    pull_policy: never
+    restart: "no"
+    # Reuse the tested, secret-only Redis loader (no Laravel/staging state).
+    entrypoint: ["/bin/sh", "/usr/local/bin/staging-redis-init.sh"]
+    secrets:
+      - source: redis_config
+        target: redis.conf
+    volumes:
+      - redis_data:/data
+      - type: bind
+        source: ./docker/staging/redis-init.sh
+        target: /usr/local/bin/staging-redis-init.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /run/rconfig-redis:size=1m,mode=0700
+    networks: [backend]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "pass=$$(awk '$$1 == \"requirepass\" { print $$2; exit }' /run/secrets/redis.conf); test -n \"$$pass\" && REDISCLI_AUTH=\"$$pass\" redis-cli -h 127.0.0.1 ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+
+secrets:
+  mariadb_root_password:
+    file: /etc/rconfig-v8-custom/secrets/mariadb_root_password
+  mariadb_app_password:
+    file: /etc/rconfig-v8-custom/secrets/mariadb_app_password
+  redis_config:
+    file: /etc/rconfig-v8-custom/secrets/redis.conf
+
+volumes:
+  db_data:
+  redis_data:
+
+networks:
+  backend:
+    driver: bridge
+    internal: true
