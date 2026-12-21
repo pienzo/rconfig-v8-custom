@@ -1,6 +1,6 @@
 #!/bin/sh
-# Dormant production profile only. No installer, rekey, migrate, repair or
-# external backup/provider activation. No caller-supplied path substitutions.
+# Explicit dormant or Managed production profile. No installer, rekey,
+# migrate, repair, listener, timer or provider activation.
 set -eu
 
 fail() {
@@ -13,8 +13,9 @@ role=$1
 mode=${2:-}
 case "$role" in app|horizon|scheduler) ;; *) fail 'invalid role' ;; esac
 case "$mode" in ''|--check) ;; *) fail 'invalid mode' ;; esac
-[ "${IS_DOCKER:-}" = true ] && [ -f /.dockerenv ] &&
-    [ "${RCONFIG_PRODUCTION_RUNTIME:-}" = dormant-v1 ] || fail 'explicit production runtime profile required'
+[ "${IS_DOCKER:-}" = true ] && [ -f /.dockerenv ] || fail 'explicit production runtime profile required'
+profile=${RCONFIG_PRODUCTION_RUNTIME:-}
+case "$profile" in dormant-v1|managed-v1) ;; *) fail 'explicit production runtime profile required' ;; esac
 
 root=/var/www/html/rconfig
 cd "$root" || fail 'application directory unavailable'
@@ -36,14 +37,41 @@ mount_mode "$root/bootstrap/cache" rw || fail 'writable bootstrap cache mount re
 LC_ALL=C awk '$1 == "NoNewPrivs:" && $2 == 1 { ok=1 } END { exit !ok }' /proc/self/status ||
     fail 'no-new-privileges required'
 
+no_mount_tree() {
+    LC_ALL=C awk -v target="$1" '
+        $5 == target || index($5, target "/") == 1 { found=1 }
+        END { exit found }
+    ' /proc/self/mountinfo
+}
+
 for path in /run/docker.sock /var/run/docker.sock \
     /run/secrets/admin_password /run/secrets/staging_admin_password \
-    /run/rconfig-f02/published /mnt/f02-synthetic; do
+    /run/secrets/staging_f02_managed_approval /mnt/f02-synthetic; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'forbidden privileged, bootstrap or external-intake path'
 done
-# This dormant profile never accepts separately mounted configuration or
-# nested storage content. Future Managed/Presence profiles must explicitly
-# validate their reviewed read-only mounts.
+intake=/run/rconfig-f02/published
+approval=/run/secrets/managed_runtime_approval
+if [ "$profile" = managed-v1 ]; then
+    [ -f "$approval" ] && [ ! -L "$approval" ] && mount_mode "$approval" ro ||
+        fail 'managed approval must be mounted read-only'
+    if [ "$role" = horizon ]; then
+        [ -d "$intake" ] && [ ! -L "$intake" ] && mount_mode "$intake" ro ||
+            fail 'managed reader intake must be mounted read-only'
+        LC_ALL=C awk -v target="$intake/" 'index($5, target) == 1 { found=1 } END { exit found }' /proc/self/mountinfo ||
+            fail 'managed reader nested intake mount forbidden'
+        [ -r "$intake" ] && [ -x "$intake" ] && [ ! -w "$intake" ] &&
+            [ -x /usr/local/libexec/rconfig-f02-safe-digest ] || fail 'managed reader or digest helper unavailable'
+    else
+        [ ! -e "$intake" ] && [ ! -L "$intake" ] && no_mount_tree "$intake" ||
+            fail 'managed intake is worker-only'
+    fi
+else
+    [ ! -e "$approval" ] && [ ! -L "$approval" ] && no_mount_tree "$approval" &&
+        [ ! -e "$intake" ] && [ ! -L "$intake" ] && no_mount_tree "$intake" ||
+        fail 'dormant role cannot receive managed configuration or intake'
+fi
+# Neither profile permits additional mounted application configuration or
+# nested storage content.
 LC_ALL=C awk -v conf="$root/config" -v storage="$root/storage/" '
     $5 == conf || index($5, conf "/") == 1 || index($5, storage) == 1 { found=1 }
     END { exit found }

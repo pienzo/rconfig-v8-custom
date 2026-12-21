@@ -12,6 +12,8 @@ on:
       - 'database/migrations/**'
       - 'tests/staging/integration/production-bootstrap.sh'
       - 'tests/staging/integration/production-roles.sh'
+      - 'tests/staging/integration/production-managed.sh'
+      - 'tools/f02/publisher/controller.py'
       - '.github/workflows/production-bootstrap.yml'
   workflow_dispatch:
 
@@ -24,7 +26,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  managed_host:
+    name: Managed host config contract (synthetic, no Docker build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
+      RCONFIG_DB_IMAGE: mariadb:10.11
+      RCONFIG_REDIS_IMAGE: redis:7-alpine
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Validate protected config derivation before build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-managed.sh
+          bash tests/staging/integration/production-managed.sh --host-only
+
   bootstrap:
+    needs: managed_host
     name: Real first-install, sealed administrator and isolated roles
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -60,3 +82,10 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-roles.sh
           bash tests/staging/integration/production-roles.sh
+
+      - name: Explicit production Managed bridge and pinned reader (same image)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-managed.sh
+          bash tests/staging/integration/production-managed.sh

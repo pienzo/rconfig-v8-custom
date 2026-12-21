@@ -62,8 +62,7 @@ class DockerReader:
         self.target = target
         self.source = path + "/published"
 
-    def __call__(self, operation, data):
-        require(operation in ("authorize-grant", "admit-publication", "next-managed-delivery"))
+    def validate(self):
         # Only selected metadata, not full inspect output (which may contain secrets).
         metadata = command(DOCKER + ["inspect", "--type", "container", "--format",
             '{{.Id}} {{.Image}} {{.State.Running}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}}',
@@ -76,6 +75,11 @@ class DockerReader:
                 and matching[0].get("Source") == self.source and matching[0].get("RW") is False)
         require(not any(m.get("Destination") in ("/var/run/docker.sock", "/run/docker.sock")
                         for m in mounts))
+        return mounts
+
+    def __call__(self, operation, data):
+        require(operation in ("authorize-grant", "admit-publication", "next-managed-delivery"))
+        self.validate()
         # Never pass proof, nonce, database credentials or sender text in argv.
         return command(DOCKER + ["exec", "-i", "--user", APP_USER, "--workdir", APP_DIR,
                                 self.container, "php", "artisan", "rconfig:f02-" + operation],

@@ -153,6 +153,77 @@ must be reconciled privately; never auto-remove or overwrite files or re-run
 against partially created state. No application role, controller pin or timer
 approval is created here. Runtime configuration and approvals are next.
 
+## Explicit Managed production application profile
+
+Issue #412 joins the accepted production roles and commissioned host. Use
+only after successful production bootstrap, exact reviewed images, host XFS
+commissioning and independent approval of the deployment. The original
+`config/.env` remains dormant and is never overwritten. From a reviewed
+root-protected release source, check and then explicitly prepare:
+
+```text
+/usr/bin/python3 -E -s -B docker/production/managed.py --check-config
+/usr/bin/python3 -E -s -B docker/production/managed.py --prepare-config
+```
+
+Preparation reads the installed tool and commissioning markers, the exact
+dormant dotenv, and the commissioned publisher's protected Ed25519 key;
+only the public key is put into the new `.env.managed`. It preserves APP_KEY,
+DB/Redis identity, origin, timezone and all other settings, generates one
+independent receipt HMAC key, and enables only the five strict Managed
+runtime/queue/trusted-receipt/finalization gates. The protected approval
+file binds the exact dotenv by SHA-256. Notifications, Local Presence and
+catch-up remain disabled. No key values are printed. Existing config,
+approval, automation or pin state refuses fresh preparation. Interrupted
+preparation requires reconciliation, not regeneration or overwrite.
+Preserve the HMAC with DB/Redis and publication identity during restore.
+
+Drain and stop existing roles and confirm no pending deliveries before any
+profile transition; do not combine this overlay with the bootstrap file.
+Use the same production project, volumes and infrastructure and explicitly
+combine the three Compose files:
+
+```text
+docker compose --env-file /dev/null -f compose.production.yaml -f compose.production-roles.yaml -f compose.production-managed.yaml --profile infra --profile roles ...
+```
+
+Use the reviewed local image environment variables as for dormant roles.
+First run the individual role `--check` preflights, then start app, Horizon,
+and scheduler only after approval. Each role checks the identical completed
+bootstrap, authenticated DB/Redis and exact managed configuration/approval.
+Only UID1000:GID33 Horizon receives `/var/lib/rconfig-f02/published` at
+`/run/rconfig-f02/published`, read-only, no nested mounts. Neither application
+nor scheduler receives this mount. No sender/private key, host quarantine,
+Docker socket, bootstrap secret or ingress is mounted. The publisher-private
+directories under the published root remain inaccessible to its reader UID
+by existing Unix permissions.
+
+After confirming the actual healthy Horizon container ID and reviewed local
+image ID (full IDs, not tags or names), separately check and pin it:
+
+```text
+/usr/bin/python3 -E -s -B docker/production/managed.py --check-reader --container-id <full-ID> --image-id <sha256:full-ID>
+/usr/bin/python3 -E -s -B docker/production/managed.py --pin-reader --container-id <full-ID> --image-id <sha256:full-ID>
+```
+
+The check revalidates the protected managed config, approved public key,
+expected production project/role, the exact read-only mounts and storage
+volume, live image/container identity and actual managed role preflight.
+The pin is the existing controller's root-only `controller.json` format.
+No overwrite, discovery by wildcard, automatic re-pin or timer activation.
+If Horizon is recreated the old pin refuses even when the image is identical.
+Stop/disable automation and reconcile outstanding grants, admissions and
+receipts before archiving the previous pin and approving a new exact ID;
+never delete ledger or publisher state to recover. Remove or preserve the
+timer approval directory under a separate reviewed stopped-host procedure
+before pinning. An existing timer approval directory prevents fresh pinning.
+A successful pin is not authority to start a sender listener or unattended
+timer: independent firewall/account/host-key/quotas/sender and per-device
+rule/automation review is required. Existing tested timer/approval contract
+remains unchanged. The disposable CI uses a synthetic commissioning marker
+and key solely to exercise the real production container bridge; it does not
+attest a commissioned physical volume or real SFTP sender.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual

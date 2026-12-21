@@ -20,15 +20,25 @@ ini_set('log_errors', '0');
 
 $root = '/var/www/html/rconfig';
 $role = $argv[1] ?? '';
+$profile = getenv('RCONFIG_PRODUCTION_RUNTIME');
+$managed = $profile === 'managed-v1';
 productionRequire(PHP_SAPI === 'cli' && ($argv ?? []) === [__FILE__, $role]
     && in_array($role, ['app', 'horizon', 'scheduler'], true)
     && getcwd() === $root && posix_geteuid() === 1000 && posix_getegid() === 33
     && getenv('IS_DOCKER') === 'true'
-    && getenv('RCONFIG_PRODUCTION_RUNTIME') === 'dormant-v1', 'explicit unprivileged production identity required');
+    && in_array($profile, ['dormant-v1', 'managed-v1'], true), 'explicit unprivileged production identity required');
 
 try {
     require __DIR__ . '/config-contract.php';
-    $fingerprint = productionConfigFingerprint($root, ['RCONFIG_PRODUCTION_RUNTIME']);
+    $fingerprint = productionConfigFingerprint($root, ['RCONFIG_PRODUCTION_RUNTIME'], $managed);
+    if ($managed) {
+        $approval = '/run/secrets/managed_runtime_approval';
+        $expectedApproval = "managed-production-v1\n" . $fingerprint . "\n";
+        productionRequire(is_file($approval) && ! is_link($approval) && fileowner($approval) === 0
+            && filegroup($approval) === 0 && (fileperms($approval) & 0777) === 0444
+            && filesize($approval) === strlen($expectedApproval)
+            && file_get_contents($approval) === $expectedApproval, 'managed approval fingerprint mismatch');
+    }
 
     $storage = $root . '/storage';
     $cache = $root . '/bootstrap/cache';
@@ -88,6 +98,10 @@ try {
         'external-backups.receipt_acceptance_enabled',
         'external-backups.finalization_approved',
         'external-backups.trusted_delivery_required',
+    ] as $flag) {
+        productionRequire(config($flag) === $managed, 'managed feature gate mismatch');
+    }
+    foreach ([
         'external-backups.catchup_enabled',
         'custom-backup-notifications.enabled',
         'custom-backup-notifications.local_presence_enabled',
@@ -109,10 +123,26 @@ try {
     ] as $flag) {
         productionRequire(config($flag) === false, 'external feature gate must remain closed');
     }
-    productionRequire(config('external-backups.intake_root') === ''
-        && config('external-backups.publisher_public_key') === ''
-        && config('external-backups.receipt_hmac_key') === ''
-        && config('local-backup-presence.roots') === [], 'external intake must remain unconfigured');
+    productionRequire(config('local-backup-presence.roots') === []
+        && config('external-backups.catchup_epoch') === '', 'local presence or catchup not approved');
+    if ($managed) {
+        productionRequire(config('external-backups.intake_root') === '/run/rconfig-f02/published'
+            && config('external-backups.safe_digest_binary') === '/usr/local/libexec/rconfig-f02-safe-digest'
+            && config('external-backups.max_digest_bytes') === 104857600, 'managed intake configuration mismatch');
+        $dotenv = file_get_contents($root . '/.env');
+        foreach ([
+            'RCONFIG_F02_PUBLISHER_PUBLIC_KEY' => 'external-backups.publisher_public_key',
+            'RCONFIG_F02_RECEIPT_HMAC_KEY' => 'external-backups.receipt_hmac_key',
+        ] as $name => $setting) {
+            productionRequire(preg_match('/^' . $name . '=([^\r\n]+)$/m', $dotenv, $match) === 1
+                && is_string(config($setting)) && hash_equals($match[1], config($setting)), 'managed effective key mismatch');
+        }
+        unset($dotenv, $match);
+    } else {
+        productionRequire(config('external-backups.intake_root') === ''
+            && config('external-backups.publisher_public_key') === ''
+            && config('external-backups.receipt_hmac_key') === '', 'external intake must remain unconfigured');
+    }
 
     $identity = DB::selectOne('SELECT DATABASE() AS schema_name, CURRENT_USER() AS account_name');
     productionRequire($identity !== null && $identity->schema_name === 'rconfig'
