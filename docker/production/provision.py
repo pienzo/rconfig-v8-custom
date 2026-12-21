@@ -58,14 +58,7 @@ def validate_timezone(value):
     return value
 
 
-def generate_files(origin, timezone):
-    origin = validate_origin(origin)
-    timezone = validate_timezone(timezone)
-    app_key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-    root_password = secrets.token_hex(32)
-    db_password = secrets.token_hex(32)
-    redis_password = secrets.token_hex(32)
-    admin_password = secrets.token_hex(32)
+def dotenv_text(origin, timezone, app_key, db_password, redis_password):
     settings = [
         ('APP_NAME', '"rConfig V8 Custom"'), ("APP_ENV", "production"),
         ("APP_KEY", f"base64:{app_key}"), ("APP_DEBUG", "false"),
@@ -90,7 +83,18 @@ def generate_files(origin, timezone):
         ("RCONFIG_F02_PUBLISHER_PUBLIC_KEY", ""), ("RCONFIG_F02_RECEIPT_HMAC_KEY", ""),
         ("RCONFIG_F02_CATCHUP_EPOCH", ""),
     ] + [(key, "false") for key in DISABLED_FLAGS]
-    dotenv = "".join(f"{key}={value}\n" for key, value in settings)
+    return "".join(f"{key}={value}\n" for key, value in settings)
+
+
+def generate_files(origin, timezone):
+    origin = validate_origin(origin)
+    timezone = validate_timezone(timezone)
+    app_key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    root_password = secrets.token_hex(32)
+    db_password = secrets.token_hex(32)
+    redis_password = secrets.token_hex(32)
+    admin_password = secrets.token_hex(32)
+    dotenv = dotenv_text(origin, timezone, app_key, db_password, redis_password)
     redis_conf = (
         "bind 0.0.0.0\nprotected-mode yes\nport 6379\ndir /data\n"
         "appendonly yes\nappendfsync always\nmaxmemory-policy noeviction\n"

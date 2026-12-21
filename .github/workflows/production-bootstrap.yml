@@ -12,6 +12,8 @@ on:
       - 'database/migrations/**'
       - 'tests/staging/integration/production-bootstrap.sh'
       - 'tests/staging/integration/production-roles.sh'
+      - 'tests/staging/integration/production-managed.sh'
+      - 'tools/f02/publisher/controller.py'
       - '.github/workflows/production-bootstrap.yml'
   workflow_dispatch:
 
@@ -60,3 +62,10 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-roles.sh
           bash tests/staging/integration/production-roles.sh
+
+      - name: Explicit production Managed bridge and pinned reader (same image)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-managed.sh
+          bash tests/staging/integration/production-managed.sh

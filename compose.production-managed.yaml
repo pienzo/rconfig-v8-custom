@@ -1,0 +1,41 @@
+# Explicit override of the dormant roles, NOT a standalone Compose file.
+# Combine production infra + production roles + this file only after an
+# approved, completed production bootstrap and offline host commissioning.
+# No host ports, sender private keys, quarantine, Docker socket or timers.
+name: rconfig-v8-custom
+
+x-managed-role: &managed-role
+  environment:
+    RCONFIG_PRODUCTION_RUNTIME: managed-v1
+  volumes:
+    - &managed-dotenv
+      type: bind
+      source: /etc/rconfig-v8-custom/config/.env.managed
+      target: /var/www/html/rconfig/.env
+      read_only: true
+      bind:
+        create_host_path: false
+    - &managed-approval
+      type: bind
+      source: /etc/rconfig-v8-custom/secrets/managed_runtime_approval
+      target: /run/secrets/managed_runtime_approval
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  app:
+    <<: *managed-role
+  scheduler:
+    <<: *managed-role
+  horizon:
+    <<: *managed-role
+    volumes:
+      - *managed-dotenv
+      - *managed-approval
+      - type: bind
+        source: /var/lib/rconfig-f02/published
+        target: /run/rconfig-f02/published
+        read_only: true
+        bind:
+          create_host_path: false

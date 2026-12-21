@@ -1,8 +1,18 @@
 <?php
 
-// Shared exact dormant production dotenv contract. Entrypoints supply
+// Shared exact dormant/managed production dotenv contract. Bootstrap is dormant by default. Entrypoints supply
 // their own fail-closed productionRequire function and explicit ambient allowlist.
-function productionConfigFingerprint(string $root, array $allowedAmbient): string
+function productionManagedKey(string $value): bool
+{
+    if (preg_match('/\Abase64:[A-Za-z0-9+\/]{43}=\z/D', $value) !== 1) {
+        return false;
+    }
+    $raw = base64_decode(substr($value, 7), true);
+
+    return is_string($raw) && strlen($raw) === 32 && base64_encode($raw) === substr($value, 7);
+}
+
+function productionConfigFingerprint(string $root, array $allowedAmbient, bool $managed = false): string
 {
     // Refuse ambient settings before Laravel loads any providers. The approved
     // dotenv has no arbitrary extension points at first installation.
@@ -92,6 +102,27 @@ RCONFIG_WHATSAPP_ENABLED=false
 RCONFIG_WHATSAPP_POLICY_APPROVED=false
 RCONFIG_WHATSAPP_PRESENCE_POLICY_APPROVED=false
 ENV;
+    if ($managed) {
+        $expected = str_replace([
+            "RCONFIG_EXTERNAL_BACKUP_INTAKE_ROOT=\n",
+            "RCONFIG_F02_PUBLISHER_PUBLIC_KEY=\n",
+            "RCONFIG_F02_RECEIPT_HMAC_KEY=\n",
+            'RCONFIG_F02_RUNTIME_ENABLED=false',
+            'RCONFIG_F02_QUEUE_ENABLED=false',
+            'RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED=false',
+            'RCONFIG_F02_FINALIZATION_APPROVED=false',
+            'RCONFIG_F02_TRUSTED_DELIVERY_REQUIRED=false',
+        ], [
+            "RCONFIG_EXTERNAL_BACKUP_INTAKE_ROOT=/run/rconfig-f02/published\n",
+            "RCONFIG_F02_PUBLISHER_PUBLIC_KEY=<managed>\n",
+            "RCONFIG_F02_RECEIPT_HMAC_KEY=<managed>\n",
+            'RCONFIG_F02_RUNTIME_ENABLED=true',
+            'RCONFIG_F02_QUEUE_ENABLED=true',
+            'RCONFIG_F02_RECEIPT_ACCEPTANCE_ENABLED=true',
+            'RCONFIG_F02_FINALIZATION_APPROVED=true',
+            'RCONFIG_F02_TRUSTED_DELIVERY_REQUIRED=true',
+        ], $expected);
+    }
     $masked = preg_replace([
         '/^APP_KEY=base64:[A-Za-z0-9+\/]{43}=$/m',
         '/^DB_PASSWORD=[0-9a-f]{64}$/m',
@@ -99,6 +130,14 @@ ENV;
         '/^APP_URL=[^\r\n]+$/m',
         '/^TIMEZONE=[^\r\n]+$/m',
     ], ['APP_KEY=<protected>', 'DB_PASSWORD=<protected>', 'REDIS_PASSWORD=<protected>', 'APP_URL=<origin>', 'TIMEZONE=<timezone>'], $dotenv, -1, $replacements);
+    if ($managed) {
+        foreach (['RCONFIG_F02_PUBLISHER_PUBLIC_KEY', 'RCONFIG_F02_RECEIPT_HMAC_KEY'] as $name) {
+            productionRequire(preg_match('/^' . $name . '=([^\r\n]+)$/m', $dotenv, $match) === 1
+                && productionManagedKey($match[1]), 'managed key format required');
+            $masked = preg_replace('/^' . $name . '=[^\r\n]+$/m', $name . '=<managed>', $masked, -1, $count);
+            productionRequire($count === 1, 'unexpected managed key layout');
+        }
+    }
     productionRequire($replacements === 5 && $masked === $expected . "\n", 'unexpected production dotenv layout');
     $envFingerprint = hash('sha256', $dotenv);
     unset($dotenv, $masked);
