@@ -54,7 +54,7 @@ compares the persistent storage entries to the immutable image skeleton. Product
 records cannot authorize production or vice versa. A failed/interrupted run
 must not be retried on the same state.
 
-The disposable hosted integration will exercise actual MariaDB migrations,
+The disposable hosted integration in #407 passed actual MariaDB migrations,
 strict admin replacement, mail sealing, and refusal without approval or on
 replay. The initial local login identity is
 `rconfig-admin@example.invalid`; the independently generated secret remains
@@ -71,6 +71,43 @@ alternative. Neither a completion marker nor the config marker is proof of
 host isolation, TLS, a restore test, application readiness or release approval.
 No production role/port or managed sender is started by this overlay.
 
+## Dormant split-role Compose overlay
+
+Issue #408 adds `compose.production-roles.yaml`, enabled explicitly using the
+`roles` profile with the infrastructure overlay. The first-install overlay is
+only for the one-shot bootstrap; ordinary roles must never receive the admin
+password mount. The source-built image entrypoint is overridden per role.
+The protected provisioner dotenv contract is shared with first-install; any
+extra ambient configuration, uncompleted/foreign marker, mismatched prepared
+hard link, unexpected nested mount, default seeded administrator, migration
+ledger mismatch or inaccessible authenticated Redis/DB prevents startup.
+No migration, rekey, ownership repair or storage copy-up occurs during a role
+start. The roles use the same persistent storage volume; the application
+root and dotenv are read-only. Apache has a narrow capability set and root
+parent only; PHP worker and scheduler run directly as UID1000:GID33.
+
+The app healthcheck tests local HTTP response (not external HTTPS); Horizon
+checks its live status and scheduler health checks its PID1 command. The
+disposable integration additionally requires a genuine scheduler tick, verifies
+mounts/process identities and stops/recreates all roles without changing the
+database/admin/key/completion identity. The internal-only network remains
+intentionally unreachable by client/browser: no host ports, no external
+network, no SFTP listener, no publication mount and no provider activation.
+The first release **must** add approved ingress/TLS, native device egress,
+and a separate explicit Managed/Local Presence profile. Do not edit the
+dormant dotenv contract ad hoc to enable features.
+
+The service launch contract is explicit: combine the production infra and
+role files, select both `infra` and `roles` profiles, and target only
+`app horizon scheduler` **after** independently attested successful bootstrap.
+An operator can invoke `ROLE --check` as a one-shot service to run the preflight
+without starting regular processes. These are candidate Compose building blocks,
+not an approved production installer. A successful role exit in CI uses empty
+queues: stop scheduling and any new job intake, drain Horizon (native backup
+jobs can last up to 24 h), then stop Horizon and Apache before stopping the
+datastores. The 120-second Horizon stop grace is not a guarantee of safe
+termination with active jobs. Preserve the coordinated backup/recovery state.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual
@@ -79,7 +116,7 @@ timer/revocation boundaries. Initial configuration is dormant by design;
 neither Managed nor Local Presence nor external notifications activate on
 installation.
 
-1. Accept the production-specific one-shot bootstrap candidate (#406) in CI and
+1. Production-specific one-shot bootstrap (#407) accepted in hosted CI. Accept
    on the reviewed release VM; independent host/image/volume/recovery verification
    and rollback remain required. No default installer or rekey.
 2. Versioned split-role Compose: correct stop signals, worker UID/GID and
