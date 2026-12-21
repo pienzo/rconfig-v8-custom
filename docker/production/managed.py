@@ -29,6 +29,20 @@ MARKER = "managed-production-v1\n"
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
 
 
+class ManagedRefusal(Exception):
+    """Fixed diagnostic stage only; exception details can contain private data."""
+
+
+@contextlib.contextmanager
+def stage(label):
+    try:
+        yield
+    except ManagedRefusal:
+        raise
+    except Exception:
+        raise ManagedRefusal(label) from None
+
+
 def require(ok):
     if not ok:
         raise provision.Refused("managed profile contract mismatch")
@@ -91,28 +105,35 @@ def read_config(path, limit, mode, gid, publish):
 
 
 def prepare_inputs(publish, issuer):
-    for path in (BASE, BASE / "config", BASE / "secrets"):
-        protected(path, directory=True)
-        require(stat.S_IMODE(path.stat().st_mode) == 0o700 and path.stat().st_gid == 0)
-    require(read_config(BASE / "provisioned-v1", 128, 0o400, 0, publish) == "production-config-v1\n")
-    dormant = read_config(BASE / "config/.env", 8192, 0o640, 33, publish)
-    dormant_settings(dormant)
-    require(read_config(DATA / "commissioned-v1", 128, 0o400, 0, publish) == "offline-managed-host-v1\n")
-    require(read_config(DATA / "provisioned-v1", 128, 0o400, 0, publish) == "offline-layout-validated\n")
+    with stage("production configuration permissions"):
+        for path in (BASE, BASE / "config", BASE / "secrets"):
+            protected(path, directory=True)
+            require(stat.S_IMODE(path.stat().st_mode) == 0o700 and path.stat().st_gid == 0)
+    with stage("dormant configuration"):
+        require(read_config(BASE / "provisioned-v1", 128, 0o400, 0, publish) == "production-config-v1\n")
+        dormant = read_config(BASE / "config/.env", 8192, 0o640, 33, publish)
+        dormant_settings(dormant)
+    with stage("offline commissioning markers"):
+        require(read_config(DATA / "commissioned-v1", 128, 0o400, 0, publish) == "offline-managed-host-v1\n")
+        require(read_config(DATA / "provisioned-v1", 128, 0o400, 0, publish) == "offline-layout-validated\n")
     with contextlib.ExitStack() as stack:
-        root = publish.root_fd(stack, str(DATA))
-        bindings, devices = issuer.load_bindings(root)
-        require(all(entry["reader_gid"] == 33 for entry in devices.values()))
-        private = publish.bounded_read(root, "publisher.pem", 4096, bindings["publisher_uid"], 0o600)
-        publication = publish.directory(stack, root, "published", owner=0)
-        require(os.fstat(publication).st_gid == 33 and stat.S_IMODE(os.fstat(publication).st_mode) == 0o750)
+        with stage("device bindings"):
+            root = publish.root_fd(stack, str(DATA))
+            bindings, devices = issuer.load_bindings(root)
+            require(all(entry["reader_gid"] == 33 for entry in devices.values()))
+        with stage("publisher key permissions"):
+            private = publish.bounded_read(root, "publisher.pem", 4096, bindings["publisher_uid"], 0o600)
+        with stage("published directory permissions"):
+            publication = publish.directory(stack, root, "published", owner=0)
+            require(os.fstat(publication).st_gid == 33 and stat.S_IMODE(os.fstat(publication).st_mode) == 0o750)
     # Pass protected private bytes only through stdin; never display either key.
-    result = subprocess.run(["/usr/bin/openssl", "pkey", "-pubout", "-outform", "DER"],
-                            input=private, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=10, check=True, env=ENV, cwd="/")
-    del private
-    require(len(result.stdout) == 44 and result.stdout[:12] == bytes.fromhex("302a300506032b6570032100"))
-    public = "base64:" + base64.b64encode(result.stdout[12:]).decode("ascii")
+    with stage("Ed25519 public key derivation"):
+        result = subprocess.run(["/usr/bin/openssl", "pkey", "-pubout", "-outform", "DER"],
+                                input=private, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=10, check=True, env=ENV, cwd="/")
+        del private
+        require(len(result.stdout) == 44 and result.stdout[:12] == bytes.fromhex("302a300506032b6570032100"))
+        public = "base64:" + base64.b64encode(result.stdout[12:]).decode("ascii")
     return dormant, public
 
 
@@ -134,38 +155,42 @@ def prepare_config(publish, issuer, *, check_only):
 
 def pin_reader(publish, issuer, controller, container, image, *, check_only):
     dormant, public = prepare_inputs(publish, issuer)
-    text = read_config(BASE / "config/.env.managed", 8192, 0o640, 33, publish)
-    values = dict(line.split("=", 1) for line in text.splitlines())
-    require(text == managed_text(dormant, public, values["RCONFIG_F02_RECEIPT_HMAC_KEY"]))
-    require(read_config(BASE / "secrets" / APPROVAL, 128, 0o444, 0, publish) == approval_text(text))
-    for path in (DATA / "controller.json", DATA / "timer-enabled"):
-        provision.ensure_absent(path)
-    config = {"version": 1, "container_id": container, "image_id": image, "intake_destination": INTAKE}
-    reader = controller.DockerReader(str(DATA), config)
-    mounts = reader.validate()
-    destinations = {m.get("Destination"): m for m in mounts}
-    storage = controller.APP_DIR + "/storage"
-    required = {storage, controller.APP_DIR + "/.env", "/run/secrets/" + APPROVAL, INTAKE}
-    require(len(destinations) == len(mounts) and required <= set(destinations)
-            and set(destinations) <= required | {"/tmp", controller.APP_DIR + "/bootstrap/cache"})
-    volume = destinations[storage]
-    require(volume.get("Type") == "volume" and volume.get("Name") == "rconfig-v8-custom_storage"
-            and volume.get("RW") is True)
-    for target in set(destinations) - required:
-        require(destinations[target].get("Type") == "tmpfs")
-    for source, target in ((BASE / "config/.env.managed", controller.APP_DIR + "/.env"),
-                           (BASE / "secrets" / APPROVAL, "/run/secrets/" + APPROVAL)):
-        matching = [m for m in mounts if m.get("Destination") == target]
-        require(len(matching) == 1 and matching[0].get("Type") == "bind"
-                and matching[0].get("Source") == str(source) and matching[0].get("RW") is False)
-    metadata = controller.command(controller.DOCKER + ["inspect", "--type", "container", "--format",
-        '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.Config.User}} {{.State.Health.Status}} {{json .Config.Cmd}} {{json .Config.Entrypoint}}',
-        container], timeout=10).decode("ascii").strip()
-    require(metadata == 'rconfig-v8-custom horizon 1000:33 healthy ["horizon"] ["/bin/sh","/var/www/html/rconfig/docker/production/role-entrypoint.sh"]')
-    result = controller.command(controller.DOCKER + ["exec", "--user", controller.APP_USER,
-        "--workdir", controller.APP_DIR, container, "/bin/sh",
-        controller.APP_DIR + "/docker/production/role-entrypoint.sh", "horizon", "--check"], timeout=35)
-    require(result == b"PRODUCTION_ROLE_PREFLIGHT=PASS (horizon)\n")
+    with stage("managed config and approval"):
+        text = read_config(BASE / "config/.env.managed", 8192, 0o640, 33, publish)
+        values = dict(line.split("=", 1) for line in text.splitlines())
+        require(text == managed_text(dormant, public, values["RCONFIG_F02_RECEIPT_HMAC_KEY"]))
+        require(read_config(BASE / "secrets" / APPROVAL, 128, 0o444, 0, publish) == approval_text(text))
+        for path in (DATA / "controller.json", DATA / "timer-enabled"):
+            provision.ensure_absent(path)
+    with stage("pinned Docker identity and mount contract"):
+        config = {"version": 1, "container_id": container, "image_id": image, "intake_destination": INTAKE}
+        reader = controller.DockerReader(str(DATA), config)
+        mounts = reader.validate()
+        destinations = {m.get("Destination"): m for m in mounts}
+        storage = controller.APP_DIR + "/storage"
+        required = {storage, controller.APP_DIR + "/.env", "/run/secrets/" + APPROVAL, INTAKE}
+        require(len(destinations) == len(mounts) and required <= set(destinations)
+                and set(destinations) <= required | {"/tmp", controller.APP_DIR + "/bootstrap/cache"})
+        volume = destinations[storage]
+        require(volume.get("Type") == "volume" and volume.get("Name") == "rconfig-v8-custom_storage"
+                and volume.get("RW") is True)
+        for target in set(destinations) - required:
+            require(destinations[target].get("Type") == "tmpfs")
+        for source, target in ((BASE / "config/.env.managed", controller.APP_DIR + "/.env"),
+                               (BASE / "secrets" / APPROVAL, "/run/secrets/" + APPROVAL)):
+            matching = [m for m in mounts if m.get("Destination") == target]
+            require(len(matching) == 1 and matching[0].get("Type") == "bind"
+                    and matching[0].get("Source") == str(source) and matching[0].get("RW") is False)
+    with stage("reader role metadata"):
+        metadata = controller.command(controller.DOCKER + ["inspect", "--type", "container", "--format",
+            '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.Config.User}} {{.State.Health.Status}} {{json .Config.Cmd}} {{json .Config.Entrypoint}}',
+            container], timeout=10).decode("ascii").strip()
+        require(metadata == 'rconfig-v8-custom horizon 1000:33 healthy ["horizon"] ["/bin/sh","/var/www/html/rconfig/docker/production/role-entrypoint.sh"]')
+    with stage("reader application preflight"):
+        result = controller.command(controller.DOCKER + ["exec", "--user", controller.APP_USER,
+            "--workdir", controller.APP_DIR, container, "/bin/sh",
+            controller.APP_DIR + "/docker/production/role-entrypoint.sh", "horizon", "--check"], timeout=35)
+        require(result == b"PRODUCTION_ROLE_PREFLIGHT=PASS (horizon)\n")
     if check_only:
         return
     provision.write_exclusive(DATA / "controller.json", json.dumps(config, separators=(",", ":")) + "\n", 0o600, (0, 0))
@@ -181,27 +206,36 @@ def main():
     parser.add_argument("--image-id")
     args = parser.parse_args()
     try:
-        require(os.geteuid() == 0)
-        os.umask(0o077)
-        for file in (Path(__file__).absolute(), Path(provision.__file__).absolute(),
-                     TOOLS / "controller.py", TOOLS / "publish.py", TOOLS / "issue_grant.py",
-                     TOOLS / "installed-v1", Path("/usr/bin/openssl")):
-            protected(file)
-        sys.path.insert(0, str(TOOLS))
-        import publish
-        import issue_grant
-        import controller
-        require(read_config(TOOLS / "installed-v1", 128, 0o400, 0, publish) == "managed-host-tools-v1\n")
-        controller.protected_install()
+        with stage("root operator identity"):
+            require(os.geteuid() == 0)
+            os.umask(0o077)
+        with stage("trusted production scripts"):
+            for file in (Path(__file__).absolute(), Path(provision.__file__).absolute()):
+                protected(file)
+        with stage("trusted publisher tools"):
+            for file in (TOOLS / "controller.py", TOOLS / "publish.py", TOOLS / "issue_grant.py",
+                         TOOLS / "installed-v1", Path("/usr/bin/openssl")):
+                protected(file)
+            sys.path.insert(0, str(TOOLS))
+            import publish
+            import issue_grant
+            import controller
+            require(read_config(TOOLS / "installed-v1", 128, 0o400, 0, publish) == "managed-host-tools-v1\n")
+            controller.protected_install()
         if args.check_config or args.prepare_config:
             require(args.container_id is None and args.image_id is None)
-            prepare_config(publish, issue_grant, check_only=args.check_config)
+            with stage("managed configuration destination"):
+                prepare_config(publish, issue_grant, check_only=args.check_config)
             print("PRODUCTION_MANAGED_CONFIG_PREFLIGHT=PASS" if args.check_config else "PRODUCTION_MANAGED_CONFIG_PREPARED=PASS")
         else:
             require(args.container_id is not None and args.image_id is not None)
-            pin_reader(publish, issue_grant, controller, args.container_id, args.image_id,
-                       check_only=args.check_reader)
+            with stage("reader identity and enrollment"):
+                pin_reader(publish, issue_grant, controller, args.container_id, args.image_id,
+                           check_only=args.check_reader)
             print("PRODUCTION_MANAGED_READER_PREFLIGHT=PASS" if args.check_reader else "PRODUCTION_MANAGED_READER_PINNED=PASS")
+    except ManagedRefusal as exc:
+        # Only the constant stage labels supplied above may reach the caller.
+        parser.exit(1, f"production managed operation refused stage={exc}; inspect any partial private state\n")
     except Exception:
         # Never include paths, subprocess output, credentials or raw dotenv in diagnostics.
         parser.exit(1, "production managed operation refused; inspect any partial private state\n")
