@@ -1,0 +1,90 @@
+# Production dormant runtime. Combine with compose.production.yaml after the
+# one-shot bootstrap and independently reviewed host/image/storage checks.
+# No host ports, external networks, provider activation or Managed mounts yet.
+name: rconfig-v8-custom
+
+x-production-role: &production-role
+  profiles: [roles]
+  image: ${RCONFIG_APP_IMAGE:?Set the reviewed local source-built application image}
+  pull_policy: never
+  restart: "no"
+  working_dir: /var/www/html/rconfig
+  entrypoint: ["/bin/sh", "/var/www/html/rconfig/docker/production/role-entrypoint.sh"]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment:
+    RCONFIG_PRODUCTION_RUNTIME: dormant-v1
+  volumes:
+    - type: bind
+      source: /etc/rconfig-v8-custom/config/.env
+      target: /var/www/html/rconfig/.env
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: volume
+      source: storage
+      target: /var/www/html/rconfig/storage
+      volume:
+        nocopy: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+    - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+  networks: [backend]
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  app:
+    <<: *production-role
+    user: "0:0"
+    command: ["app"]
+    # Apache parent binds HTTP and changes to www-data; no unrelated caps.
+    cap_add: [CHOWN, DAC_OVERRIDE, KILL, NET_BIND_SERVICE, SETGID, SETUID]
+    tmpfs:
+      - /run/apache2:rw,nosuid,nodev,mode=0755
+      - /run/lock/apache2:rw,nosuid,nodev,mode=0755
+      - /tmp:rw,nosuid,nodev,mode=1777
+      - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    stop_signal: SIGWINCH
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "code=$$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1/); test \"$$code\" = 200 || test \"$$code\" = 302"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 20s
+
+  horizon:
+    <<: *production-role
+    user: "1000:33"
+    command: ["horizon"]
+    stop_signal: SIGTERM
+    # Drain queues before any stop; native jobs may run much longer.
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "php", "artisan", "horizon:status", "--no-interaction"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
+
+  scheduler:
+    <<: *production-role
+    user: "1000:33"
+    command: ["scheduler"]
+    stop_signal: SIGTERM
+    stop_grace_period: 60s
+    # Process liveness only; the hosted integration observes a real tick.
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(cat /proc/1/comm)\" = php && grep -azFxq schedule:work /proc/1/cmdline"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  storage:

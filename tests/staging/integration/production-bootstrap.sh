@@ -69,6 +69,21 @@ print("PRODUCTION_BOOTSTRAP_COMPOSE_CONTRACT=PASS")
 compose up -d --wait --wait-timeout 180 db redis
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
 
+# Seed the named storage normally before testing the dormant role fence.
+# Explicit --check never starts a role; real preflight must refuse without
+# the first-install attempt/completion pair.
+run_bootstrap bootstrap | grep -Fx 'PRODUCTION_BOOTSTRAP_PREFLIGHT (NO MIGRATIONS OR ACCOUNT CHANGES)'
+for role in app horizon scheduler; do
+    status=0
+    output="$(sudo env RCONFIG_APP_IMAGE="$RCONFIG_APP_IMAGE" RCONFIG_DB_IMAGE="$RCONFIG_DB_IMAGE" \
+        RCONFIG_REDIS_IMAGE="$RCONFIG_REDIS_IMAGE" docker compose --env-file /dev/null \
+        -f compose.production.yaml -f compose.production-bootstrap.yaml -f compose.production-roles.yaml \
+        --profile infra --profile bootstrap --profile roles run --rm --no-deps -T "$role" "$role" --check 2>&1)" || status=$?
+    test "$status" -ne 0
+    grep -Fq 'completed production bootstrap required' <<<"$output"
+    echo "PRODUCTION_PREBOOTSTRAP_ROLE_REFUSED=PASS ($role)"
+done
+
 # Actual image preflight and rejection of a forbidden ambient override and
 # an unapproved migration. A second fresh check proves no tables were created.
 run_bootstrap bootstrap | grep -Fx 'PRODUCTION_BOOTSTRAP_PREFLIGHT (NO MIGRATIONS OR ACCOUNT CHANGES)'

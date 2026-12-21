@@ -1,4 +1,4 @@
-name: Production first-install candidate (disposable)
+name: Production first-install and roles candidate (disposable)
 
 on:
   pull_request:
@@ -11,6 +11,7 @@ on:
       - 'docker/staging/redis-init.sh'
       - 'database/migrations/**'
       - 'tests/staging/integration/production-bootstrap.sh'
+      - 'tests/staging/integration/production-roles.sh'
       - '.github/workflows/production-bootstrap.yml'
   workflow_dispatch:
 
@@ -24,9 +25,9 @@ concurrency:
 
 jobs:
   bootstrap:
-    name: Real isolated first-install and sealed administrator
+    name: Real first-install, sealed administrator and isolated roles
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
       RCONFIG_DB_IMAGE: mariadb:10.11
@@ -53,3 +54,9 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-bootstrap.sh
           bash tests/staging/integration/production-bootstrap.sh
+      - name: Real dormant production roles, health, stop and recreation (same image)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-roles.sh
+          bash tests/staging/integration/production-roles.sh
