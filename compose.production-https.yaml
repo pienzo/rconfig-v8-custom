@@ -1,0 +1,38 @@
+# Explicit direct HTTPS overlay; combine after infra and roles, optionally
+# after Managed. No certificate generation, default bind or wildcard bind.
+name: rconfig-v8-custom
+
+services:
+  app:
+    environment:
+      RCONFIG_PRODUCTION_HTTPS: direct-v1
+      RCONFIG_HTTPS_BIND_IP: ${RCONFIG_HTTPS_BIND_IP:?Set an approved host IPv4 address}
+      RCONFIG_HTTPS_PORT: ${RCONFIG_HTTPS_PORT:?Set the explicit HTTPS port from APP_URL}
+    ports:
+      - name: https
+        target: 8443
+        published: "${RCONFIG_HTTPS_PORT:?Set the explicit HTTPS port from APP_URL}"
+        host_ip: ${RCONFIG_HTTPS_BIND_IP:?Set an approved host IPv4 address}
+        protocol: tcp
+    networks:
+      backend: {}
+      ingress:
+        gw_priority: 1
+    volumes:
+      - type: bind
+        source: /etc/rconfig-v8-custom/tls/fullchain.pem
+        target: /run/secrets/rconfig_https_chain
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/rconfig-v8-custom/tls/privkey.pem
+        target: /run/secrets/rconfig_https_key
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  ingress:
+    driver: bridge
+    internal: false
