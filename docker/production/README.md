@@ -229,7 +229,7 @@ attest a commissioned physical volume or real SFTP sender.
 ## Explicit direct HTTPS application ingress (#414)
 
 Only after bootstrap and approval of the deployment's network and certificate,
-combine `compose.production-https.yaml` **last**, after the production infra,
+combine `compose.production-https.yaml` after the production infra,
 roles and (if used) Managed overlay. A modern Compose implementation supporting
 `gw_priority` is required. Set the same reviewed image references as before,
 and two explicit variables:
@@ -271,7 +271,7 @@ and forced HTTPS origin remain enabled. No proxy forwarding or extra image,
 no automatic ACME, SFTP or provider activation. The added bridge **allows app
 egress**; it is not an egress firewall. The operator must approve the private
 network exposure and manage perimeter policy. Native device worker egress is
-a separate subsequent profile. Client access requires DNS/address routing and
+a separate optional profile (below). Client access requires DNS/address routing and
 certificate trust; never bypass certificate verification.
 
 Hosted integration reuses the already bootstrapped database and Managed
@@ -279,6 +279,52 @@ fixture. It tests deliberate misconfigurations, direct trusted TLS and login
 with disposable credentials and orderly stop, without enabling providers,
 opening a real sender listener or attesting any customer host. Actual release
 VM acceptance and operational recovery are still required.
+
+## Opt-in native Core backup worker connectivity (#416)
+
+After the appropriate dormant or Managed profile (and optional HTTPS overlay),
+add `-f compose.production-native.yaml` before the existing profile and
+service arguments. This is additive and uses the same canonical project,
+images, volumes and DB/Redis credentials. For example, with approved local
+image references already set:
+
+```text
+docker compose --env-file /dev/null -f compose.production.yaml -f compose.production-roles.yaml -f compose.production-managed.yaml -f compose.production-native.yaml --profile infra --profile roles config --quiet
+```
+
+Omit the Managed file for dormant operation; include the HTTPS file before the
+native overlay if direct HTTPS is configured. Use Compose with `gw_priority`
+support. Only Horizon joins the additional noninternal `device_egress` bridge,
+with its preferred default gateway; its internal backend connection, nonroot
+identity, read-only root filesystem, capabilities and Managed read-only
+publication mount are unchanged. No new published ports. The native Core
+download jobs continue using the existing queues and device SSH/template
+settings; no alternate downloader or device authentication is introduced.
+This enables worker-side connections; it does not attest every synchronous
+web-side reachability check or vendor template.
+
+The extra bridge enables egress for the **whole Horizon container**, including
+other workers in its network namespace. It is not a per-device or per-job
+firewall. The operator must approve destination networks, routing, firewall
+and DNS policy, including avoiding overlapping Docker subnets. No real device
+or provider is automatically enrolled or contacted. Without the overlay,
+the original worker has only the internal backend.
+
+Before changing profiles, stop new dispatch and Managed timers, revoke timer
+approvals and reconcile pending grants, admissions and receipts, drain queues
+and stop Horizon. Review the merged Compose configuration and the route before
+starting the changed worker. Use the existing exact-reader enrollment
+procedure above after any Managed Horizon recreation (archive the stale pin
+under the reviewed stopped-host procedure; never automatically overwrite it).
+Reverting to the original profile likewise recreates Horizon and requires a
+new approved pin. Do not remove persistent volumes to switch network profiles.
+
+The disposable hosted integration compares the entire normalized Compose
+services in dormant and Managed+HTTPS combinations, uses the real worker and
+native queued SSH download against a one-command isolated synthetic fixture,
+checks persisted file content and separate receipt histories, and verifies
+orderly stop. It does not activate Managed SFTP, Local Presence, production
+device targets or notification providers.
 
 ## Required before the first customer release
 
@@ -294,7 +340,7 @@ installation.
 2. Versioned split-role Compose: correct stop signals, worker UID/GID and
    readiness, persisted storage, tightly scoped backend network. Separate
    approved ingress/TLS and explicit network/device destinations; the HTTPS
-   overlay is under review and native device egress remains separate. Do not make
+   overlay is accepted in hosted CI; native device egress is under review. Do not make
    database or Redis reachable externally. Synthetic RC's port on a solely
    internal bridge was not usable; SSH forwarding was test-only.
 3. Managed SFTP commissioning: dedicated XFS with kernel byte/inode enforcement,

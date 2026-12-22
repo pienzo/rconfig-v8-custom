@@ -14,6 +14,7 @@ on:
       - 'tests/staging/integration/production-roles.sh'
       - 'tests/staging/integration/production-managed.sh'
       - 'tests/staging/integration/production-https.sh'
+      - 'tests/staging/integration/production-native*'
       - 'tools/f02/publisher/controller.py'
       - '.github/workflows/production-bootstrap.yml'
   workflow_dispatch:
@@ -97,3 +98,10 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-https.sh
           bash tests/staging/integration/production-https.sh
+
+      - name: Opt-in native worker egress and real synthetic Core SSH backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-native.sh
+          bash tests/staging/integration/production-native.sh
