@@ -1,0 +1,16 @@
+# Opt-in native device connectivity; combine after infra and roles.
+# Compatible with Managed and direct HTTPS. No host port or extra privilege.
+# This is a routed bridge, NOT a per-device firewall or a per-job sandbox.
+name: rconfig-v8-custom
+
+services:
+  horizon:
+    networks:
+      backend: {}
+      device_egress:
+        gw_priority: 1
+
+networks:
+  device_egress:
+    driver: bridge
+    internal: false
