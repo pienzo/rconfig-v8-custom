@@ -15,6 +15,8 @@ on:
       - 'tests/staging/integration/production-managed.sh'
       - 'tests/staging/integration/production-https.sh'
       - 'tests/staging/integration/production-native*'
+      - 'tests/staging/integration/production-presence*'
+      - 'config/local-backup-presence.php'
       - 'tools/f02/publisher/controller.py'
       - '.github/workflows/production-bootstrap.yml'
   workflow_dispatch:
@@ -53,11 +55,18 @@ jobs:
           bash -n tests/staging/integration/production-native.sh
           bash tests/staging/integration/production-native.sh --compose-only
 
+      - name: Validate Local Presence Compose composition before image build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-presence.sh
+          bash tests/staging/integration/production-presence.sh --compose-only
+
   bootstrap:
     needs: managed_host
     name: Real first-install, sealed administrator and isolated roles
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 65
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
       RCONFIG_DB_IMAGE: mariadb:10.11
@@ -111,3 +120,10 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-native.sh
           bash tests/staging/integration/production-native.sh
+
+      - name: Production Local Presence with Managed, TLS and native worker profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-presence.sh
+          bash tests/staging/integration/production-presence.sh

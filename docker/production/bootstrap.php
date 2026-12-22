@@ -61,6 +61,9 @@ productionRequire($action !== '--apply'
 
 try {
     require __DIR__ . '/config-contract.php';
+    foreach (['/run/secrets/presence_runtime_approval', '/run/rconfig-local-presence'] as $path) {
+        productionRequire(! file_exists($path) && ! is_link($path), 'presence runtime forbidden during bootstrap');
+    }
     $envPath = $root . '/.env';
     $envFingerprint = productionConfigFingerprint($root, ['RCONFIG_PRODUCTION_BOOTSTRAP', 'RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL']);
     $adminPath = '/run/secrets/admin_password';

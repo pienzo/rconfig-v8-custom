@@ -91,6 +91,38 @@ else
         [ ! -e "$intake" ] && [ ! -L "$intake" ] && no_mount_tree "$intake" ||
         fail 'dormant role cannot receive managed configuration or intake'
 fi
+# Local Presence is independent of the Managed receipt profile. Only the
+# worker sees the approved source tree; no mounted PHP or arbitrary path.
+presence_profile=${RCONFIG_PRODUCTION_PRESENCE:-}
+presence_root=/run/rconfig-local-presence
+presence_approval=/run/secrets/presence_runtime_approval
+case "$presence_profile" in
+    local-presence-v1)
+        [ -f "$presence_approval" ] && [ ! -L "$presence_approval" ] &&
+            mount_mode "$presence_approval" ro &&
+            [ "$(stat -c '%u:%g:%a' "$presence_approval")" = 0:0:444 ] ||
+            fail 'presence approval must be a protected read-only mount'
+        if [ "$role" = horizon ]; then
+            [ -d "$presence_root" ] && [ ! -L "$presence_root" ] &&
+                mount_mode "$presence_root" ro && [ -r "$presence_root" ] &&
+                [ -x "$presence_root" ] && [ ! -w "$presence_root" ] ||
+                fail 'presence source must be worker-readable and read-only'
+            [ "$(stat -c '%u:%g:%a' "$presence_root")" = 0:33:750 ] ||
+                fail 'presence source root ownership or mode mismatch'
+            LC_ALL=C awk -v target="$presence_root/" 'index($5, target) == 1 { found=1 } END { exit found }' /proc/self/mountinfo ||
+                fail 'presence nested source mount forbidden'
+        else
+            [ ! -e "$presence_root" ] && [ ! -L "$presence_root" ] && no_mount_tree "$presence_root" ||
+                fail 'presence source is worker-only'
+        fi
+        ;;
+    '')
+        [ ! -e "$presence_approval" ] && [ ! -L "$presence_approval" ] && no_mount_tree "$presence_approval" &&
+            [ ! -e "$presence_root" ] && [ ! -L "$presence_root" ] && no_mount_tree "$presence_root" ||
+            fail 'presence mount forbidden without profile'
+        ;;
+    *) fail 'invalid presence profile' ;;
+esac
 # Neither profile permits additional mounted application configuration or
 # nested storage content.
 LC_ALL=C awk -v conf="$root/config" -v storage="$root/storage/" '

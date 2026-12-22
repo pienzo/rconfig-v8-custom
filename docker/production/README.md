@@ -326,6 +326,61 @@ checks persisted file content and separate receipt histories, and verifies
 orderly stop. It does not activate Managed SFTP, Local Presence, production
 device targets or notification providers.
 
+## Opt-in Local Presence (metadata-only) (#418)
+
+This is separate from signed Managed SFTP receipts and can be combined with
+Managed, native worker connectivity and direct HTTPS. It observes files deposited
+by an already approved external system (including an existing FTP/FTPS/SFTP
+service). It does not configure or start that service.
+
+After bootstrap, the operator reviews the source tree and makes the dedicated
+host directory `/var/lib/rconfig-local-presence` available, root:33 mode 0750.
+Use a dedicated directory or filesystem containing only approved backup data,
+not the filesystem root, database, app storage, secrets or Managed trees. Keep
+its ancestors and mount topology operator-controlled; avoid symlinks and
+nested mounts. Ensure the per-device subdirectories and metadata are accessible
+to uid 1000 / gid 33, without granting write access to the application. The
+read-only bind appears only in Horizon. Existing external uploaders retain
+separate host-side permissions; no ownership changes to existing files are
+performed by rConfig.
+
+Only after approving that specific directory, create the previously absent
+`/etc/rconfig-v8-custom/secrets/presence_runtime_approval` as a regular
+root:root 0444 file with exactly `local-presence-production-v1` followed by
+one newline. Do not mount arbitrary PHP or edit production dotenv files.
+The marker and the explicit overlay activate scheduled and manual gates for
+all roles, not catch-up or notifications. The approval is not an attestation of
+the source service, backup content or recovery.
+
+Add `-f compose.production-presence.yaml` after the selected overlays, e.g.:
+
+```text
+docker compose --env-file /dev/null -f compose.production.yaml -f compose.production-roles.yaml -f compose.production-managed.yaml -f compose.production-presence.yaml --profile infra --profile roles config --quiet
+```
+
+With the selected local images, TLS/network options and operator approval, use
+role `--check` preflights before creating the live roles. Local Presence tasks
+use root alias **local_backups**, with an optional relative folder such as
+`router01`; use glob or regex, minimum bytes, age, quiet period and deadline as
+needed. Saving creates an inactive rule. Verify Now is a temporary metadata
+diagnostic; scheduled checks need explicit activation. A PRESENT result does
+not certify transfer completion, file contents or restorability and cannot
+produce a Managed admission or receipt.
+
+Use the same queue drain, timer revocation and stop procedure before adding
+or removing the profile. Recreate all three application roles and re-enroll
+the exact new Managed reader (if used), after archiving the stale pin under the
+approved stopped-host procedure. Before removing the overlay, suspend active
+Local Presence rules and reconcile pending observations; after stopping roles,
+remove the approval using the operator's reviewed procedure. Do not delete the
+source tree, prior history or volumes. Catch-up stays OFF.
+
+Hosted CI exercises the combined real roles using a synthetic file and
+existing synthetic device, manual and scheduled observations, an absent file,
+Managed reader re-enrollment, read-only and worker-only refusal tests, and
+unchanged unrelated ledgers. This is not customer-host or upload-service
+acceptance.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual
@@ -340,7 +395,7 @@ installation.
 2. Versioned split-role Compose: correct stop signals, worker UID/GID and
    readiness, persisted storage, tightly scoped backend network. Separate
    approved ingress/TLS and explicit network/device destinations; the HTTPS
-   overlay is accepted in hosted CI; native device egress is under review. Do not make
+   overlay is accepted in hosted CI; native device egress is accepted in hosted CI (#417). Do not make
    database or Redis reachable externally. Synthetic RC's port on a solely
    internal bridge was not usable; SSH forwarding was test-only.
 3. Managed SFTP commissioning: dedicated XFS with kernel byte/inode enforcement,
@@ -351,7 +406,7 @@ installation.
    sender enrollment, remote listener, retention or deletion. A sender must
    implement the grant/manifest protocol; arbitrary bare-file uploads are
    Local Presence evidence, never verified Managed SUCCESS.
-4. Native backup and Local Presence configuration, separate explicit source/
+4. Native backup and Local Presence configuration (#418 candidate), separate explicit source/
    channel activation and official provider approvals; no real messages
    before approved provider test. WhatsApp drafts alone are not delivery.
 5. Exact pinned image bundle, installation/upgrade/restart/rollback runbook,
