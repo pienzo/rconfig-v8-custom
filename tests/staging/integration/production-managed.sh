@@ -213,23 +213,65 @@ refuse 'production managed operation refused' host --pin-reader --container-id "
 sudo test ! -e "$data/timer-enabled"
 sudo test ! -e "$data/automation.json"
 
-# Real scheduler tick and queue drain before stopping/recreating roles.
+# Real Managed scheduler tick and queue drain before stopping/recreating roles.
+# A tick can enqueue ExternalBackupExpirePendingJob even with no approved
+# rule, so a one-shot queue-size read immediately after stop is racy.
 sid="$(managed ps -q scheduler)"
 for ((i=0;i<45;i++)); do
-    if docker logs "$sid" 2>&1 | grep -Eq 'No scheduled commands are ready to run|Running \['; then break; fi
+    log="$(docker logs "$sid" 2>&1)"
+    if grep -Fq 'Running [f02-expire-pending]' <<<"$log"; then break; fi
     sleep 2
 done
 test "$i" -lt 45
+echo 'PRODUCTION_MANAGED_SCHEDULER_TICK=PASS'
 managed stop scheduler
-docker exec --user 1000:33 "$id" php -r '
+test "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$sid")" = 'exited 0 false'
+
+wait_managed_queues() {
+    local worker="$1" attempt status
+    # Keep Horizon running; allow only a bounded wait for the real queues
+    # to drain. Never clear, skip or ignore a delayed/reserved/failed job.
+    for ((attempt=0;attempt<45;attempt++)); do
+        if docker exec --user 1000:33 "$worker" php -r '
 require "vendor/autoload.php";
 Illuminate\Support\Env::disablePutenv();
 $app=require "bootstrap/app.php";
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-foreach(config("horizon.environments.production",[]) as $s)
-    foreach($s["queue"] as $q)
-        if((int) Illuminate\Support\Facades\Queue::connection($s["connection"])->size($q)!==0) exit(1);
-'
+$supervisors=config("horizon.environments.production",[]);
+if ($supervisors===[]) exit(12);
+$pending=0;
+$external=false;
+foreach($supervisors as $s) {
+    foreach($s["queue"] as $q) {
+        if ($s["connection"]==="redis_external_backups" && $q==="ExternalBackupChecks") $external=true;
+        $size=(int) Illuminate\Support\Facades\Queue::connection($s["connection"])->size($q);
+        if ($size!==0) printf("MANAGED_QUEUE_PENDING %s=%d\n",$q,$size);
+        $pending+=$size;
+    }
+}
+if (!$external) exit(12);
+$failed=(int) Illuminate\Support\Facades\DB::table("failed_jobs")->count();
+if ($failed!==0) {
+    printf("MANAGED_FAILED_JOBS=%d\n",$failed);
+    exit(11);
+}
+exit($pending===0 ? 0 : 10);
+'; then
+            echo 'PRODUCTION_MANAGED_QUEUES_EMPTY=PASS'
+            return 0
+        else
+            status=$?
+        fi
+        if [[ "$status" -ne 10 ]]; then
+            echo "Managed queue inspection failed (status=$status)" >&2
+            return 1
+        fi
+        sleep 2
+    done
+    echo 'Managed queues did not drain within 90 seconds' >&2
+    return 1
+}
+wait_managed_queues "$id"
 managed stop horizon app
 for role in app horizon scheduler; do
     test "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$(managed ps -a -q "$role")")" = 'exited 0 false'

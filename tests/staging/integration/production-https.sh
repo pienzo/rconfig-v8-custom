@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Continue only the same disposable hosted Managed production integration.
-set -euo pipefail
+set -Eeuo pipefail
+# Do not echo commands, cookies, credentials or response content on failure.
+trap 'printf "PRODUCTION_HTTPS_TEST_FAILED line=%s\n" "$LINENO" >&2' ERR
 test "$GITHUB_ACTIONS" = true
 test "$RUNNER_ENVIRONMENT" = github-hosted
 test "$RCONFIG_APP_IMAGE" = rconfig-custom-ci:production-bootstrap
@@ -8,7 +10,10 @@ test "$RCONFIG_DB_IMAGE" = mariadb:10.11
 test "$RCONFIG_REDIS_IMAGE" = redis:7-alpine
 test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
-! docker network inspect rconfig-v8-custom_ingress >/dev/null 2>&1
+if docker network inspect rconfig-v8-custom_ingress >/dev/null 2>&1; then
+    echo 'Unexpected existing HTTPS ingress network' >&2
+    exit 1
+fi
 base=/etc/rconfig-v8-custom
 tls="$base/tls"
 sudo test ! -e "$tls"
@@ -132,7 +137,9 @@ test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_ingress)" = "false 1"
 test "$(docker inspect -f '{{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}}' "$cid")" = "healthy true"
 test "$(docker port "$cid" 8443/tcp)" = "127.0.0.1:18443"
+echo 'PRODUCTION_HTTPS_APP_HEALTHY_AND_BIND=PASS'
 docker exec --user 1000:33 "$cid" sh -ec 'test ! -r /run/secrets/rconfig_https_key'
+echo 'PRODUCTION_HTTPS_KEY_UNREADABLE_BY_WORKER=PASS'
 for net in backend ingress; do
     ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"rconfig-v8-custom_$net\").IPAddress}}" "$cid")"
     test -n "$ip"
@@ -141,13 +148,16 @@ for net in backend ingress; do
         exit 1
     fi
 done
+echo 'PRODUCTION_HTTPS_NO_NONLOOPBACK_HTTP=PASS'
 web() {
     curl --noproxy '*' --cacert "$fixture/ca.pem" --resolve "$host:$port:127.0.0.1" \
         --max-time 15 -sS "$@"
 }
 test "$(web --tlsv1.2 --tls-max 1.2 -o /dev/null -w '%{http_code}' "$origin/login")" = 200
 test "$(web --tlsv1.3 --tls-max 1.3 -o /dev/null -w '%{http_code}' "$origin/login")" = 200
+echo 'PRODUCTION_HTTPS_TLS12_AND_TLS13=PASS'
 test "$(web -H 'Host: other.example.invalid' -o /dev/null -w '%{http_code}' "$origin/login")" = 403
+echo 'PRODUCTION_HTTPS_HOST_REFUSED=PASS'
 if curl --noproxy '*' --cacert "$fixture/ca.pem" --resolve "wrong.example.invalid:$port:127.0.0.1" \
     --max-time 5 -sS -o /dev/null "https://wrong.example.invalid:$port/login" 2>/dev/null; then
     echo "Unexpected certificate verification success" >&2
@@ -157,6 +167,7 @@ fi
 # be served over that plaintext connection.
 plain="$(curl --noproxy '*' --max-time 5 -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" 2>/dev/null || true)"
 case "$plain" in 000|400) ;; *) echo "Unexpected plaintext response" >&2; exit 1 ;; esac
+echo 'PRODUCTION_HTTPS_PEER_VERIFICATION_AND_PLAINTEXT_REFUSAL=PASS'
 
 # Real login with the fresh synthetic administrator created by bootstrap.
 # No password, session cookie, CSRF token or response body reaches the logs.
