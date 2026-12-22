@@ -46,6 +46,12 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-managed.sh
           bash tests/staging/integration/production-managed.sh --host-only
+      - name: Validate native Compose contract before expensive image build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-native.sh
+          bash tests/staging/integration/production-native.sh --compose-only
 
   bootstrap:
     needs: managed_host

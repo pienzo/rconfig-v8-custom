@@ -10,6 +10,11 @@
 
 
 
+## 2026-12-22 — PR #417 first hosted results and test correction
+
+- Exact initial head `cb75a3a1b45cb9d2da5b90130efd6b4f5a52233c`: 3/5 workflows, 9/11 jobs successful. Job 157314531039 failed Pint for the new integration fixture only; apply the exact formatter output (verified local Git blob prefix `e792d49`). Hosted job 157314643289 confirmed first install, dormant and Managed roles, Managed queue drain and stale-pin refusal, direct authenticated TLS dashboard and orderly stop, then failed at the normalized Compose services equality assertion before starting the SSH fixture. No live worker egress or backup result was reached.
+- The supported hypothesis is Compose's equivalent null/empty endpoint rendering for the Horizon backend network. The comparison now normalizes only that representation, keeps all other service/endpoint equality and original egress assertions, and names differing fields without printing values. Run the same Compose-only contract in the fast prerequisite job before the image build, then again in the complete hosted integration. Local positive normalization and six negative mutation cases passed; actual Compose execution and SSH acceptance still require hosted CI. Product/runtime/Compose overlay unchanged; no VM changes, merge or release approval.
+
 ## 2026-12-22 — HTTPS accepted (#415); native worker egress candidate (#416)
 
 - The corrected exact #415 head `670a0ac0ecdfce41abd5ac3b226c458f65274584` passed 14/14 workflows, 24/24 jobs, PHP 2442 passed / 12 skipped / 11866 assertions and supplemental 5 tests / 19 assertions. Hosted job 157269918886 confirmed actual first install, Managed queue drain and pin, TLS 1.2/1.3, protected key, refusal checks, actual authenticated dashboard and orderly stop. Merged into custom `0e67c8a4619ec279a0c9015856911638b1818f0c`; #414 closed. No customer deployment.

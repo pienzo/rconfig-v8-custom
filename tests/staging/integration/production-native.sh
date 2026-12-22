@@ -7,12 +7,10 @@ test "$RUNNER_ENVIRONMENT" = github-hosted
 test "$RCONFIG_APP_IMAGE" = rconfig-custom-ci:production-bootstrap
 test "$RCONFIG_DB_IMAGE" = mariadb:10.11
 test "$RCONFIG_REDIS_IMAGE" = redis:7-alpine
-test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
-test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
-if docker network inspect rconfig-v8-custom_device_egress >/dev/null 2>&1; then
-    echo 'Unexpected existing native egress network' >&2
-    exit 1
-fi
+case "${1:-}" in
+    ""|--compose-only) test "$#" -le 1 ;;
+    *) echo 'Unknown native integration mode' >&2; exit 1 ;;
+esac
 umask 077
 fixture="$(mktemp -d "$RUNNER_TEMP/production-native.XXXXXXXX")"
 server_pid=
@@ -34,7 +32,6 @@ dc() {
 }
 managed() { dc -f compose.production-managed.yaml -f compose.production-https.yaml "$@"; }
 native() { managed -f compose.production-native.yaml "$@"; }
-test "$(dc ps --status running --services | sort | paste -sd ' ' -)" = "db redis"
 # Compare the entire normalized service definitions: the sole intended change
 # is the Horizon network map, retaining every managed mount and role gate.
 for profile in dormant managed; do
@@ -59,11 +56,32 @@ assert h["networks"].pop("device_egress")["gw_priority"] == 1
 assert not h.get("ports")
 assert h["user"] == "1000:33" and h["read_only"]
 assert h["cap_drop"] == ["ALL"]
-assert combined["networks"] == base["networks"]
-assert combined["services"] == base["services"]
+# Compose serializes a list-form network as null, while an explicit empty
+# mapping can render as {}. Normalize only that empty endpoint representation;
+# all meaningful endpoint options and all other service fields must match.
+for doc in (base, combined):
+    nets = doc["services"]["horizon"]["networks"]
+    assert set(nets) == {"backend"}
+    if nets["backend"] is None:
+        nets["backend"] = {}
+assert combined["networks"] == base["networks"], "network definitions changed"
+assert set(combined["services"]) == set(base["services"]), "service set changed"
+for name, original in base["services"].items():
+    actual = combined["services"][name]
+    differences = sorted(k for k in set(original) | set(actual)
+                         if k not in original or k not in actual or original[k] != actual[k])
+    assert not differences, f"{name}: differing fields {differences}"
 PY
 done
 echo 'PRODUCTION_NATIVE_COMPOSE_CONTRACT=PASS'
+if [ "${1:-}" = --compose-only ]; then exit 0; fi
+test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
+if docker network inspect rconfig-v8-custom_device_egress >/dev/null 2>&1; then
+    echo 'Unexpected existing native egress network' >&2
+    exit 1
+fi
+test "$(dc ps --status running --services | sort | paste -sd ' ' -)" = "db redis"
 protected_state() {
     sudo sha256sum /etc/rconfig-v8-custom/config/.env /etc/rconfig-v8-custom/config/.env.managed \
         /etc/rconfig-v8-custom/secrets/managed_runtime_approval /var/lib/rconfig-f02/controller.json
