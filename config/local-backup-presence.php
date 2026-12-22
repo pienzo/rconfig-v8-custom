@@ -5,7 +5,9 @@
 // Staging can still bind its separately reviewed configuration file.
 $approval = '/run/secrets/presence_runtime_approval';
 $marker = "local-presence-production-v1\n";
-$info = @lstat($approval);
+// Absence is the normal dormant state. Do not issue a failing stat syscall:
+// PHPUnit reports even suppressed warnings from lstat on a missing marker.
+$info = is_file($approval) && ! is_link($approval) ? @lstat($approval) : false;
 $approved = is_array($info) && ($info['mode'] & 0177777) === 0100444
     && $info['uid'] === 0 && $info['gid'] === 0
     && $info['size'] === strlen($marker)

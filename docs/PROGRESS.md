@@ -10,6 +10,11 @@
 
 
 
+## 2026-12-22 — #419 hosted evidence and dormant warning correction
+
+- Initial exact candidate `9192f609c5e8ef732ed0b52c753e96be39d9172f`: all 10 workflows / 20 jobs successful. Hosted production job 157995258959 proved combined Local Presence + Managed reader pin, real manual and scheduled PRESENT/ABSENT, empty queues, unchanged source and unrelated ledgers, and orderly stop. Actual Chromium scheduled activation/suspension and manual tests also passed.
+- PHP job 157995090625 reported 2,452 warnings, 2 passed and 11,866 assertions; supplementary run reported 5 warnings and 19 assertions. This is a regression relative to #417 despite the successful job status. The new unconditional suppressed lstat on an absent optional approval marker is the likely cause: avoid that call unless the marker is a regular non-symlink file, preserve all existing exact ownership/mode/content checks, and add an explicit no-warning dormant configuration test. Recheck full CI; do not merge on green job status alone until diagnostics are clean. No runtime exposure or VM change.
+
 ## 2026-12-22 — #417 acceptance and production Local Presence #418 candidate
 
 - PR #417 exact tested head `534ca40cd8092ddf90d7834d5ea9f90d65847053`: all 5 workflows / 11 jobs passed, 2,442 PHP tests passed, 12 skipped, 11,866 assertions. Hosted production job 157864304334 confirmed real native synthetic SSH backup and unchanged Managed history, with prior production gates. Merged as `399e59130e8567b0f5189aefc21dbcf54d7edf27`; #416 closed.
