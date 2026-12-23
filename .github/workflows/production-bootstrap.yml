@@ -16,6 +16,12 @@ on:
       - 'tests/staging/integration/production-https.sh'
       - 'tests/staging/integration/production-native*'
       - 'tests/staging/integration/production-presence*'
+      - 'tests/staging/integration/production-notifications*'
+      - 'config/*notification*.php'
+      - 'config/rconfig-backup-email.php'
+      - 'config/rconfig-telegram.php'
+      - 'config/rconfig-whatsapp.php'
+      - 'config/horizon.php'
       - 'config/local-backup-presence.php'
       - 'tools/f02/publisher/controller.py'
       - '.github/workflows/production-bootstrap.yml'
@@ -127,3 +133,10 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-presence.sh
           bash tests/staging/integration/production-presence.sh
+
+      - name: Production notification profile and real isolated worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n tests/staging/integration/production-notifications.sh
+          bash tests/staging/integration/production-notifications.sh

@@ -1,6 +1,8 @@
 <?php
 
-return [
+require_once dirname(__DIR__) . '/docker/production/notification-config.php';
+
+return productionNotificationSection('rconfig-whatsapp', [
     // No WhatsApp send path is enabled by default. All values live server-side.
     // Template names must be approved for this WABA and sent to recipients
     // authorized for the selected message category (normally Utility).
@@ -25,4 +27,4 @@ return [
     'body_fields_presence_present' => env('RCONFIG_WHATSAPP_BODY_FIELDS_PRESENCE_PRESENT', ''),
     'body_fields_presence_absent' => env('RCONFIG_WHATSAPP_BODY_FIELDS_PRESENCE_ABSENT', ''),
     'body_fields_presence_error' => env('RCONFIG_WHATSAPP_BODY_FIELDS_PRESENCE_ERROR', ''),
-];
+]);

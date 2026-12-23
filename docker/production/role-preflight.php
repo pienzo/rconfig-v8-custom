@@ -35,6 +35,10 @@ try {
     if ($presence) {
         $allowedAmbient[] = 'RCONFIG_PRODUCTION_PRESENCE';
     }
+    $notifications = getenv('RCONFIG_PRODUCTION_NOTIFICATIONS') === 'notifications-v1';
+    if ($notifications) {
+        $allowedAmbient[] = 'RCONFIG_PRODUCTION_NOTIFICATIONS';
+    }
     $https = getenv('RCONFIG_PRODUCTION_HTTPS');
     if ($https === 'direct-v1') {
         $bind = getenv('RCONFIG_HTTPS_BIND_IP');
@@ -125,6 +129,11 @@ try {
     }
     foreach ([
         'external-backups.catchup_enabled',
+        'local-backup-presence.catchup_enabled',
+    ] as $flag) {
+        productionRequire(config($flag) === false, 'catchup must remain closed');
+    }
+    foreach ([
         'custom-backup-notifications.enabled',
         'custom-backup-notifications.local_presence_enabled',
         'rconfig-native-backup-notifications.enabled',
@@ -133,9 +142,12 @@ try {
         'rconfig-whatsapp.enabled',
         'rconfig-whatsapp.policy_approved',
         'rconfig-whatsapp.presence_policy_approved',
-        'local-backup-presence.catchup_enabled',
     ] as $flag) {
-        productionRequire(config($flag) === false, 'external feature gate must remain closed');
+        productionRequire(is_bool(config($flag)) && ($notifications || config($flag) === false), 'external feature gate must remain closed');
+    }
+    if ($notifications) {
+        require __DIR__ . '/notification-preflight.php';
+        productionNotificationPreflight($managed, $presence);
     }
     foreach ([
         'local-backup-presence.runtime_enabled',

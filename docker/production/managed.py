@@ -181,6 +181,16 @@ def pin_reader(publish, issuer, controller, container, image, *, check_only):
                 require(mount.get("Type") == "bind" and mount.get("Source") == str(source)
                         and mount.get("RW") is False)
             required |= set(presence)
+        notifications = {f"/run/secrets/{name}": BASE / "secrets" / name
+                         for name in ("notification_runtime_config", "notification_runtime_approval")}
+        if set(notifications) & set(destinations):
+            require(set(notifications) <= set(destinations))
+            for target, source in notifications.items():
+                protected(source)
+                mount = destinations[target]
+                require(mount.get("Type") == "bind" and mount.get("Source") == str(source)
+                        and mount.get("RW") is False)
+            required |= set(notifications)
         require(len(destinations) == len(mounts) and required <= set(destinations)
                 and set(destinations) <= required | {"/tmp", controller.APP_DIR + "/bootstrap/cache"})
         volume = destinations[storage]

@@ -123,6 +123,21 @@ case "$presence_profile" in
         ;;
     *) fail 'invalid presence profile' ;;
 esac
+# Provider credentials are never supplied by ambient environment or Compose interpolation.
+notification_profile=${RCONFIG_PRODUCTION_NOTIFICATIONS:-}
+for path in /run/secrets/notification_runtime_config /run/secrets/notification_runtime_approval; do
+    case "$notification_profile" in
+        notifications-v1)
+            [ -f "$path" ] && [ ! -L "$path" ] && mount_mode "$path" ro ||
+                fail 'notification profile requires protected read-only file mounts'
+            ;;
+        '')
+            [ ! -e "$path" ] && [ ! -L "$path" ] && no_mount_tree "$path" ||
+                fail 'notification mounts forbidden without profile'
+            ;;
+        *) fail 'invalid notification profile' ;;
+    esac
+done
 # Neither profile permits additional mounted application configuration or
 # nested storage content.
 LC_ALL=C awk -v conf="$root/config" -v storage="$root/storage/" '

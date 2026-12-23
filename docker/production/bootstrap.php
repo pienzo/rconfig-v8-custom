@@ -64,6 +64,9 @@ try {
     foreach (['/run/secrets/presence_runtime_approval', '/run/rconfig-local-presence'] as $path) {
         productionRequire(! file_exists($path) && ! is_link($path), 'presence runtime forbidden during bootstrap');
     }
+    foreach (['/run/secrets/notification_runtime_config', '/run/secrets/notification_runtime_approval'] as $path) {
+        productionRequire(! file_exists($path) && ! is_link($path), 'notification runtime forbidden during bootstrap');
+    }
     $envPath = $root . '/.env';
     $envFingerprint = productionConfigFingerprint($root, ['RCONFIG_PRODUCTION_BOOTSTRAP', 'RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL']);
     $adminPath = '/run/secrets/admin_password';
