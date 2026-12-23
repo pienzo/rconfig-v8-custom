@@ -381,6 +381,100 @@ Managed reader re-enrollment, read-only and worker-only refusal tests, and
 unchanged unrelated ledgers. This is not customer-host or upload-service
 acceptance.
 
+## Opt-in backup notifications (#420 candidate)
+
+Keep Core mail on the log transport. The separate notification transports use
+authenticated SMTPS, Telegram Bot API and approved WhatsApp Cloud API templates.
+No provider is enabled by bootstrap. Use the existing renderer and durable
+delivery ledger; accepted means provider acceptance, not delivery confirmation.
+An uncertain or sending outcome is **not retried automatically**.
+
+Prepare a root-owned 0600 JSON input in a protected root-owned directory,
+outside Git and the bundle. This is the format (replace placeholders privately,
+use UTC floors **in the future**, and omit unselected source/channel sections):
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "custom-backup-notifications": {
+      "enabled": true,
+      "f02_from_utc": "YYYY-MM-DD HH:MM:SS",
+      "local_presence_enabled": true,
+      "local_presence_from_utc": "YYYY-MM-DD HH:MM:SS",
+      "local_presence_events_email": "presence.present,presence.absent,presence.error",
+      "local_presence_events_telegram": "presence.absent,presence.error",
+      "local_presence_events_whatsapp": "presence.absent,presence.error"
+    },
+    "rconfig-native-backup-notifications": {
+      "enabled": true,
+      "from_utc": "YYYY-MM-DD HH:MM:SS"
+    },
+    "rconfig-backup-email": {
+      "enabled": true, "host": "smtp.example.invalid", "port": 465,
+      "mode": "smtps", "username": "REPLACE", "password": "REPLACE",
+      "from": "source@example.invalid", "recipient": "sink@example.invalid"
+    },
+    "rconfig-telegram": {
+      "enabled": true, "bot_token": "REPLACE", "chat_id": "REPLACE"
+    },
+    "rconfig-whatsapp": {
+      "enabled": true, "policy_approved": true, "presence_policy_approved": true,
+      "from_utc": "YYYY-MM-DD HH:MM:SS", "graph_version": "REPLACE",
+      "access_token": "REPLACE", "phone_number_id": "REPLACE", "recipient": "REPLACE",
+      "template_language": "it", "template_success": "REPLACE", "template_failed": "REPLACE",
+      "template_presence_absent": "REPLACE", "template_presence_error": "REPLACE",
+      "body_fields_success": "device.name,backup.status",
+      "body_fields_failed": "device.name,backup.status",
+      "body_fields_presence_absent": "device.name,backup.status",
+      "body_fields_presence_error": "device.name,backup.status"
+    }
+  }
+}
+```
+
+Set only keys from the five application config files named above; JSON booleans
+and numeric SMTP port are typed. Managed requires its runtime overlay; Local
+Presence requires its own overlay, and selected presence events must be explicit
+for each enabled channel. For native/Managed outcomes an enabled channel
+receives both terminal outcomes; for presence only selected events apply.
+WhatsApp template names, positional mappings, recipient, graph version, language,
+recipient opt-in and costs require separate operator review; the presence
+templates must be distinct and accurately describe metadata observations.
+Do not enable WhatsApp solely because this example exists. Empty mappings are
+allowed only when matching a genuinely approved template with zero parameters.
+
+From a trusted root-owned copy of the production tooling, review and seal
+the JSON using `python3 -E -s -B notifications.py --check --input /root/approved-notifications.json`
+then `--approve` instead of `--check`; add `--managed` for the Managed dotenv.
+The first command checks protected inputs, structure and prospective floors;
+the second exclusively creates the private profile and approval fingerprint
+bound to the exact dotenv. Both leave services stopped/unchanged. The next
+role preflights validate effective settings and provider preparation locally
+without sending, including template mappings. No credentials in Compose
+environment, command line, logs or exported bundle. The three roles receive
+the same read-only profile (root:33 0440), as with the existing dotenv.
+
+Add `-f compose.production-notifications.yaml` after the selected runtime
+overlays, review normalized Compose and run each role's `--check` before
+starting. The worker shares the native routed bridge; use the existing
+approved HTTPS ingress for GUI test actions and restrict provider/SMTP routes
+at the site firewall. No ports are published by this overlay. Native, Managed,
+and Local Presence floors are independent; WhatsApp additionally has its own
+floor. Catch-up stays OFF. A reboot preserves the same approved floor and
+delivery ledger. Reapproval requires new prospective floors; do not lower an
+activation floor to replay history.
+
+Before changing or removing the profile, stop new dispatch and Managed timers,
+drain and stop all roles, archive the private profile and approval, review
+uncertain/sending deliveries, and recreate roles with the selected overlays.
+Re-enroll the exact Managed reader when its container changes. Never edit the
+profile in a running role or remove persistent volumes to switch profiles.
+Provider access and actual message receipt still require a separately approved
+customer/provider acceptance test. Hosted CI uses synthetic configuration
+preparation and an actual worker against a closed loopback SMTP port, not any
+external service.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual
@@ -406,7 +500,7 @@ installation.
    sender enrollment, remote listener, retention or deletion. A sender must
    implement the grant/manifest protocol; arbitrary bare-file uploads are
    Local Presence evidence, never verified Managed SUCCESS.
-4. Native backup and Local Presence configuration (#418 candidate), separate explicit source/
+4. Native backup and Local Presence configuration (#419 accepted), separate explicit source/
    channel activation and official provider approvals; no real messages
    before approved provider test. WhatsApp drafts alone are not delivery.
 5. Exact pinned image bundle, installation/upgrade/restart/rollback runbook,

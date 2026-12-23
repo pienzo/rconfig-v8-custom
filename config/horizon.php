@@ -22,7 +22,7 @@ $f02Supervisors = env('RCONFIG_F02_QUEUE_ENABLED', false) === true
     ]
     : [];
 
-$notificationSupervisors = env('RCONFIG_CUSTOM_BACKUP_NOTIFICATIONS_ENABLED', false) === true
+$notificationSupervisors = (require __DIR__ . '/custom-backup-notifications.php')['enabled'] === true
     ? [
         'HorizonBackupNotifications' => [
             'connection' => 'redis_backup_notifications',

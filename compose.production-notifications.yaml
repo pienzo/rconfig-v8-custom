@@ -1,0 +1,37 @@
+# Explicit provider activation after operator review. No published ports.
+# Native device egress and notifications share the same routed worker bridge.
+name: rconfig-v8-custom
+
+x-notification-role: &notification-role
+  environment:
+    RCONFIG_PRODUCTION_NOTIFICATIONS: notifications-v1
+  volumes:
+    - type: bind
+      source: /etc/rconfig-v8-custom/secrets/notification_runtime_config
+      target: /run/secrets/notification_runtime_config
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /etc/rconfig-v8-custom/secrets/notification_runtime_approval
+      target: /run/secrets/notification_runtime_approval
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  app:
+    <<: *notification-role
+  scheduler:
+    <<: *notification-role
+  horizon:
+    <<: *notification-role
+    networks:
+      backend: {}
+      device_egress:
+        gw_priority: 1
+
+networks:
+  device_egress:
+    driver: bridge
+    internal: false
