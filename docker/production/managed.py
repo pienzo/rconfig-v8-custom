@@ -169,6 +169,18 @@ def pin_reader(publish, issuer, controller, container, image, *, check_only):
         destinations = {m.get("Destination"): m for m in mounts}
         storage = controller.APP_DIR + "/storage"
         required = {storage, controller.APP_DIR + "/.env", "/run/secrets/" + APPROVAL, INTAKE}
+        presence = {
+            "/run/secrets/presence_runtime_approval": BASE / "secrets/presence_runtime_approval",
+            "/run/rconfig-local-presence": Path("/var/lib/rconfig-local-presence"),
+        }
+        if set(presence) & set(destinations):
+            require(set(presence) <= set(destinations))
+            for target, source in presence.items():
+                protected(source, directory=target == "/run/rconfig-local-presence")
+                mount = destinations[target]
+                require(mount.get("Type") == "bind" and mount.get("Source") == str(source)
+                        and mount.get("RW") is False)
+            required |= set(presence)
         require(len(destinations) == len(mounts) and required <= set(destinations)
                 and set(destinations) <= required | {"/tmp", controller.APP_DIR + "/bootstrap/cache"})
         volume = destinations[storage]

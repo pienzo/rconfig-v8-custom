@@ -31,6 +31,10 @@ productionRequire(PHP_SAPI === 'cli' && ($argv ?? []) === [__FILE__, $role]
 try {
     require __DIR__ . '/config-contract.php';
     $allowedAmbient = ['RCONFIG_PRODUCTION_RUNTIME'];
+    $presence = getenv('RCONFIG_PRODUCTION_PRESENCE') === 'local-presence-v1';
+    if ($presence) {
+        $allowedAmbient[] = 'RCONFIG_PRODUCTION_PRESENCE';
+    }
     $https = getenv('RCONFIG_PRODUCTION_HTTPS');
     if ($https === 'direct-v1') {
         $bind = getenv('RCONFIG_HTTPS_BIND_IP');
@@ -129,20 +133,24 @@ try {
         'rconfig-whatsapp.enabled',
         'rconfig-whatsapp.policy_approved',
         'rconfig-whatsapp.presence_policy_approved',
+        'local-backup-presence.catchup_enabled',
+    ] as $flag) {
+        productionRequire(config($flag) === false, 'external feature gate must remain closed');
+    }
+    foreach ([
         'local-backup-presence.runtime_enabled',
         'local-backup-presence.queue_enabled',
         'local-backup-presence.scheduler_enabled',
         'local-backup-presence.dispatch_enabled',
-        'local-backup-presence.catchup_enabled',
         'local-backup-presence.activation_api_enabled',
         'local-backup-presence.manual_probe_enabled',
         'local-backup-presence.manual_dispatch_enabled',
         'local-backup-presence.manual_api_enabled',
     ] as $flag) {
-        productionRequire(config($flag) === false, 'external feature gate must remain closed');
+        productionRequire(config($flag) === $presence, 'presence approval or gate mismatch');
     }
-    productionRequire(config('local-backup-presence.roots') === []
-        && config('external-backups.catchup_epoch') === '', 'local presence or catchup not approved');
+    productionRequire(config('local-backup-presence.roots') === ($presence ? ['local_backups' => '/run/rconfig-local-presence'] : [])
+        && config('external-backups.catchup_epoch') === '', 'presence mapping or catchup mismatch');
     if ($managed) {
         productionRequire(config('external-backups.intake_root') === '/run/rconfig-f02/published'
             && config('external-backups.safe_digest_binary') === '/usr/local/libexec/rconfig-f02-safe-digest'

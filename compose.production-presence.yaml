@@ -1,0 +1,31 @@
+# Explicit metadata-only Local Presence overlay; combine with production roles.
+# No sender listener, write access, notifications or catch-up.
+name: rconfig-v8-custom
+
+x-presence-role: &presence-role
+  environment:
+    RCONFIG_PRODUCTION_PRESENCE: local-presence-v1
+  volumes:
+    - &presence-approval
+      type: bind
+      source: /etc/rconfig-v8-custom/secrets/presence_runtime_approval
+      target: /run/secrets/presence_runtime_approval
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  app:
+    <<: *presence-role
+  scheduler:
+    <<: *presence-role
+  horizon:
+    <<: *presence-role
+    volumes:
+      - *presence-approval
+      - type: bind
+        source: /var/lib/rconfig-local-presence
+        target: /run/rconfig-local-presence
+        read_only: true
+        bind:
+          create_host_path: false
