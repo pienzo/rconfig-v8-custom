@@ -1,0 +1,165 @@
+# ADR — Portable Compose deployment and guided first configuration (#424)
+
+**Status:** approved product direction; component candidate, not an installed
+or approved release. 2026-12-23. Supersedes the mandatory dedicated-host-storage
+assumption for the default deployment. Existing host-managed XFS installation
+remains supported as a separate optional profile and is not changed here.
+
+## Decision and scope
+
+The standard release should have a single Compose deployment with an
+authenticated guided first-run configuration; no mandatory disk, partition,
+filesystem format, XFS quotas, host sender accounts, host sshd changes, host
+systemd timers, Docker socket, privileged container or external service
+dependency. The target is Linux containers on compatible Docker/Compose
+hosts, initially amd64. Support other architectures/engines only after tests.
+A pre-existing host with unrelated workloads and ordinary free space must be
+a supported deployment. Do not select, mount, partition or format host disks.
+
+Keep Core backups/diff, Local Presence, strict Managed SFTP, existing DB
+history, schedules and receipts, notification channels and template editing.
+Do not turn receipt-backed checks into presence-only checks or bypass receipt
+verification. Keep previous host-mode backups/rollback state intact. No
+provider activation or customer deployment without authorization.
+
+## Target composition (not wired yet)
+
+- Compose initialization is explicit, one-shot, restart-safe, with private
+  secret/config volumes, generated independent application/DB/Redis/admin
+  credentials and bootstrap completion marker. Never regenerate keys on
+  restart/upgrade. A failed initialization is a diagnostic/recovery state,
+  not an automatic deletion or retry against a partially migrated database.
+- Application, Horizon, scheduler, DB and Redis retain their split roles;
+  DB/Redis only internal. Preserve direct HTTPS and optional native device
+  and notification egress. Only configured ingress ports are published.
+- Managed SFTP is an isolated Compose service. Keep established SSH
+  authentication and use a mature reviewed protocol implementation with
+  a bounded filesystem adapter; do not implement SSH crypto. Per-device
+  identities inside the container, public-key authentication, no shell,
+  forwarding, alternate filesystem writer or public management API. The
+  adapter must validate protected identity, policy, jail descriptors and
+  root-owned lock before serving a session. Only explicit authenticated
+  mutation of that device's incoming files is permitted. Grants read-only.
+- Separate trusted coordinator consumes existing scheduling/authorization
+  and admission contracts (the existing three Artisan commands). Replace
+  the DockerReader/docker-exec coupling by an explicitly authenticated,
+  local in-stack bridge or colocated restricted CLI process. No Docker
+  socket, no generic command runner, no public API. Scope and private proof
+  format unchanged. Publisher retains separate non-root identity,
+  protected keys and physical-file checks. Admission **is not SUCCESS**;
+  only existing Horizon receipt acceptance can finalize.
+- One named managed data volume by default; alternatively a Compose bind
+  backed volume on an existing approved directory or existing named volume.
+  Quarantine, protected state, pending publication and final publication
+  stay on the same filesystem for required descriptor identity and
+  atomic no-replace operations. Horizon sees only the publication subtree
+  read-only (prefer volume subpath with prior initialization). Other roles,
+  senders and network clients must not see publisher private keys or other
+  device data. No arbitrary host directory auto-mounting.
+- Explicit mounted-volume compatibility test (UID/permissions, descriptor
+  identity across services, normal regular files, stable inode/dev identity,
+  exclusive locks, atomic no-clobber rename, fsync, free space/inode
+  accounting). No requirement for XFS or distinct disk; do not advertise
+  arbitrary network/cloud filesystem semantics as supported. A backend
+  which cannot honor those operations is reported incompatible, not accepted
+  by silently weakening receipts.
+
+## Portable bounded write foundation
+
+The first component `tools/f02/portable/inbox.py` is dormant, tested on an
+ordinary temporary directory with no XFS quota. It rejects growth before
+mutation if per-file bytes, cumulative per-sender logical bytes or file
+count would exceed the approved caps; counts empty files, bounds chunk
+size, forbids sparse extension, subdirectories, traversal, special files,
+symlinks and hardlinks. It takes the existing per-device session lock
+exclusively for the full session; publisher's exclusive publication lock
+therefore conflicts. Parallel requests within one session are serialized.
+After an interrupted write it recounts actual size, never issues a receipt
+or marks a backup successful. Explicit quarantine-only sender rename is
+no-replace; explicit remove only concerns the sender's own incoming file,
+never final copies, claims or grants.
+
+The component is not a kernel quota: it enforces logical bytes/file count
+only on writes mediated by the adapter. Free bytes/inodes reserve is a
+best-effort headroom check, not a physical disk isolation guarantee against
+other host workloads, filesystem allocation overhead or CoW. The adapter
+must prevent direct filesystem access and preserve lock ownership for
+the entire SSH session. Protocol handles must be bound to the exact
+authorized name/inode: serialize requests, reject rename/remove or replacing
+an open handle, sync before reporting close, enforce read/metadata limits
+and refuse unsupported mutations (links, chmod expansion, chown, mkdir,
+arbitrary setstat). No legacy sftp-server fallback in portable mode.
+
+Before runtime activation, extend bounded accounting to publisher copies,
+claims, run grants, protected metadata and temporary output. Approved
+aggregate device budgets plus publication and metadata allowance must fit
+the deployment's chosen logical budget; enforce hard limits on every
+growth path and refuse at capacity without deleting historical evidence.
+Budget publication separately from upload; prevent double reservation
+and concurrent overcommit. Keep opt-in retention and tested recovery
+separate. Filesystem reserve checks remain runtime diagnostics, not a
+claim that unrelated applications cannot fill the host filesystem.
+Benchmark scans and concurrent device traffic before declaring production
+sizing. The optional XFS profile can still give kernel-enforced isolation.
+
+## First-run experience (required, not yet implemented)
+
+The distribution entry point should be a simple documented
+`docker compose up -d` with prebuilt reviewed local/registry image references
+and private application configuration. The first-run wizard must be
+reachable only via an explicitly selected safe bind/TLS policy; require
+one-time authenticated setup, no well-known password or exposed admin
+bootstrap. Do not show credentials in logs or Git.
+
+Keep the wizard short:
+1. Check actual deployment readiness (resource visibility, image/platform,
+   chosen volumes' writable space/inodes and filesystem operations, ports,
+   DB/Redis, bootstrap state). No host root privileges for discovery.
+2. Recommend defaults for scheduler/worker concurrency and managed storage
+   budget based on **container-visible** CPU/cgroup limits, memory limit
+   and measured available bytes/inodes of target volumes. Ask anticipated
+   number of devices, typical/largest backup and retention where not
+   knowable; show why and allow overrides within validated constraints.
+   Do not assume host total RAM, dedicated capacity or vendor formats.
+   If quotas or cgroup data are unavailable, show uncertainty and propose
+   conservative adjustable defaults, not automatic host changes.
+3. Choose native backups, Local Presence and/or strict Managed SFTP;
+   show the correct difference between presence and verified receipt.
+   Offer named volume or approved existing bind directory through Compose;
+   never offer automatic formatting. Configure explicit private ingress
+   and HTTPS identity (operator supplies trusted certificate or approves
+   temporary test certificate for a lab only).
+4. Configure optional email/Telegram/WhatsApp credentials/recipient
+   and templates; keep disabled until explicit approval and appropriate
+   provider eligibility. Show review summary and apply once.
+5. Show health, next configuration actions, credential rotation and
+   recovery guidance. Wizard completion should be durable and resume-safe;
+   subsequent starts must preserve settings, keys and data. Upgrades
+   require explicit migration/backup and review.
+
+Resource recommendations are estimates, not hardware guarantees. Use
+read-only inspection inside containers; no host filesystem discovery via
+Docker socket, no silent memory/disk limits or network changes.
+
+## Acceptance and sequence
+
+1. Bounded inbox library and unit tests (this issue). No live wiring.
+2. Real bounded SFTP protocol adapter + closed in-stack coordinator bridge;
+   verify authentication, lock, grants, normal sender workflow, wrong device,
+   incomplete transfer, byte/inode exhaustion, partial writes, concurrent
+   requests and publisher budget/ledger limits. No unmediated writer.
+3. Compose init/runtime and concise first-run wizard with machine-aware
+   recommendations; integrate all existing overlays and image packaging.
+   Test one clean install without host accounts/disks/sshd/systemd changes,
+   both named volume and existing bind directory, with all features enabled
+   only as approved; no schema/history/replay regressions.
+4. Repeat independent import and integrated acceptance on vm-rconfig-rc1
+   using existing ordinary filesystem (do not format its unused disk).
+   Native device backup, Local Presence, Managed positive/negative delivery,
+   restart/receipt recovery, HTTPS, notifications/templates, backup/restore
+   and orderly shutdown. Hosted tests are not independent acceptance.
+5. Complete provider, licensing/dependency and release approval gates.
+   Keep the prior local bundle as evidence, not the final distribution.
+
+No change to the already accepted host-mode controller, publisher, Core
+DB schema, scheduler, GUI or transport in this initial component slice.

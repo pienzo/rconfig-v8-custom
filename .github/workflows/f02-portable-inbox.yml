@@ -1,0 +1,22 @@
+name: F02 portable bounded inbox
+on:
+  pull_request:
+    paths:
+      - 'tools/f02/portable/**'
+      - 'tools/f02/publisher/publish.py'
+      - '.github/workflows/f02-portable-inbox.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable-inbox:
+    name: Ordinary filesystem admission limits (no Docker build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: PYTHONPATH=tools/f02 python3 -B -m unittest discover -s tools/f02/portable -p 'test_*.py' -v
