@@ -48,6 +48,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - name: Validate offline candidate bundle metadata and refusal tests
+        run: python3 -B -m unittest discover -s docker/production -p test_bundle.py
       - name: Validate protected config derivation before build
         shell: bash
         run: |

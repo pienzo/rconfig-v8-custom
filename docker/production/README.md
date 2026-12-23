@@ -381,7 +381,7 @@ Managed reader re-enrollment, read-only and worker-only refusal tests, and
 unchanged unrelated ledgers. This is not customer-host or upload-service
 acceptance.
 
-## Opt-in backup notifications (#420 candidate)
+## Opt-in backup notifications (#421 accepted in hosted CI)
 
 Keep Core mail on the log transport. The separate notification transports use
 authenticated SMTPS, Telegram Bot API and approved WhatsApp Cloud API templates.
@@ -475,6 +475,87 @@ customer/provider acceptance test. Hosted CI uses synthetic configuration
 preparation and an actual worker against a closed loopback SMTP port, not any
 external service.
 
+## Local offline candidate bundle (#422)
+
+The bundle utility is an **offline packaging and import tool**, not a
+production installer or authorization. It keeps all existing Compose
+profiles, including Managed SFTP, native backups, Local Presence, HTTPS
+and notifications. No automatic pull, start, migration, secret generation,
+volume export, listener, timer or registry operation is performed.
+
+On the approved build VM, build once from a clean reviewed checkout (the
+application image must have the exact `org.opencontainers.image.revision`
+label). Record all three local image IDs, their origin and prior test evidence.
+The tool checks the label and content IDs; it does not independently prove
+that a correctly labelled image was faithfully built. Do not select arbitrary
+images solely on the basis of their labels.
+
+```sh
+python3 -B docker/production/bundle.py export \
+    --source /path/to/reviewed/checkout --revision FULL_COMMIT_SHA \
+    --app-id sha256:APP_ID --db-id sha256:DB_ID --redis-id sha256:REDIS_ID \
+    --bundle /path/to/new-private-bundle
+```
+
+The destination must not exist. The private bundle contains the exact
+`git archive` source (respecting committed export-ignore attributes),
+three image exports, `manifest.json`, `images.env`, the exact source copy
+of `bundle.py`, and `SHA256SUMS`. Image aliases use full content IDs and
+remain local; any existing conflicting alias is refused. No live container,
+database, storage data, private configuration, key or sender credential is
+included. Partial output is preserved on failure. Keep the approved bundle
+and its `CHECKSUM_LIST_SHA256` separately, distribute that checksum-list
+fingerprint over an authenticated channel independently of the files.
+
+Before executing the bundled helper on another approved VM, verify the
+checksum list against the independently authenticated fingerprint, then
+verify all listed files. Use the full expected 64-hex digest in place of
+the placeholder, not a digest calculated from the received copy:
+
+```sh
+cd /path/to/received-bundle &&
+    printf '%s  SHA256SUMS\n' AUTHENTICATED_SHA256 | sha256sum -c - &&
+    sha256sum -c SHA256SUMS &&
+    python3 -B bundle.py load --bundle "$PWD" --expected-sums-sha256 AUTHENTICATED_SHA256
+```
+
+Run the commands **only if the previous verification succeeded**. The loader
+rechecks every hash and exact manifest, refuses conflicting local aliases,
+loads without pulling, and checks all resulting image IDs and the app
+revision/platform. For a subsequent deployment preflight repeat
+`check-local` instead of `load`. Do not treat checksums as publisher
+signatures or as proof of review; their separately authenticated fingerprint
+is essential.
+
+Extract the verified source archive into a new root-owned protected
+directory. From that directory, use the generated `images.env` rather than
+floating tags; it contains only the three local image aliases. Prevent ambient
+overrides of image references. Example read-only configuration preview:
+
+```sh
+env -u RCONFIG_APP_IMAGE -u RCONFIG_DB_IMAGE -u RCONFIG_REDIS_IMAGE \
+    docker compose --env-file /path/to/received-bundle/images.env \
+    -f compose.production.yaml -f compose.production-roles.yaml \
+    --profile infra --profile roles config --quiet
+```
+
+The actual startup procedure still consists of protected provisioning,
+infra and one-shot bootstrap followed by the approved runtime overlays
+above. Include the HTTPS, native, Managed, Local Presence and notification
+overlays as commissioned, not merely because the files are in the bundle.
+Review the selected Compose structure and use the explicit role checks before
+starting. Never run the default image entrypoint or reset old volumes.
+Preserve the previous coherent recovery checkpoint and exact bundle before
+an upgrade; rollback must restore the matching database, Redis, storage,
+private configuration, app key and Managed state together.
+
+Hosted CI reuses the already built application/DB/Redis images to exercise
+archive export, checksum verification, removal and reload of only the new
+aliases, and exact Compose references. It does not publish an artifact or
+prove independent-host import (the tested image layers remain on the runner).
+The separate approved VM rehearsal proves independent import and integrated
+operation. Keep G1 licensing/dependency review and G5/G6 approvals distinct.
+
 ## Required before the first customer release
 
 Managed SFTP is required, not deferred. Commissioning must retain the actual
@@ -501,7 +582,7 @@ installation.
    implement the grant/manifest protocol; arbitrary bare-file uploads are
    Local Presence evidence, never verified Managed SUCCESS.
 4. Native backup and Local Presence configuration (#419 accepted), separate explicit source/
-   channel activation and official provider approvals; no real messages
+   channel activation (#421 accepted in hosted CI) and official provider approvals; no real messages
    before approved provider test. WhatsApp drafts alone are not delivery.
 5. Exact pinned image bundle, installation/upgrade/restart/rollback runbook,
    protected coordinated backup/restore, relevant integrated tests and G1–G6
