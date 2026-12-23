@@ -49,6 +49,40 @@ sudo /usr/bin/python3 -B docker/production/provision.py --create \
 test "$(sudo cat /etc/rconfig-v8-custom/provisioned-v1)" = production-config-v1
 docker pull "$RCONFIG_DB_IMAGE"
 docker pull "$RCONFIG_REDIS_IMAGE"
+# Reuse this exact source-built image and local database/Redis images. The
+# archive is disposable and stays on this runner (no upload or publication).
+bundle_path="$RUNNER_TEMP/rconfig-offline-candidate"
+app_id="$(docker image inspect -f '{{.Id}}' "$RCONFIG_APP_IMAGE")"
+db_id="$(docker image inspect -f '{{.Id}}' "$RCONFIG_DB_IMAGE")"
+redis_id="$(docker image inspect -f '{{.Id}}' "$RCONFIG_REDIS_IMAGE")"
+python3 -B docker/production/bundle.py export --source "$PWD" --revision "$GITHUB_SHA" \
+    --app-id "$app_id" --db-id "$db_id" --redis-id "$redis_id" --bundle "$bundle_path"
+sums_id="$(sha256sum "$bundle_path/SHA256SUMS" | cut -d ' ' -f1)"
+python3 -B "$bundle_path/bundle.py" verify --bundle "$bundle_path" --expected-sums-sha256 "$sums_id"
+# Remove only the new candidate aliases in the disposable runner. The three
+# original image tags and their accepted contents must remain untouched.
+for role in app db redis; do
+    tag="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"][sys.argv[2]]["tag"])' "$bundle_path/manifest.json" "$role")"
+    docker image rm "$tag"
+    if docker image inspect "$tag" >/dev/null 2>&1; then exit 1; fi
+done
+python3 -B "$bundle_path/bundle.py" load --bundle "$bundle_path" --expected-sums-sha256 "$sums_id"
+test "$(docker image inspect -f '{{.Id}}' "$RCONFIG_APP_IMAGE")" = "$app_id"
+test "$(docker image inspect -f '{{.Id}}' "$RCONFIG_DB_IMAGE")" = "$db_id"
+test "$(docker image inspect -f '{{.Id}}' "$RCONFIG_REDIS_IMAGE")" = "$redis_id"
+# The generated env is nonsecret and must map every role to its loaded alias.
+sudo env -u RCONFIG_APP_IMAGE -u RCONFIG_DB_IMAGE -u RCONFIG_REDIS_IMAGE \
+    docker compose --env-file "$bundle_path/images.env" -f compose.production.yaml \
+    -f compose.production-roles.yaml --profile infra --profile roles config --format json |
+    python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+m = json.load(open(sys.argv[1]))["images"]
+for service, role in (("app","app"),("horizon","app"),("scheduler","app"),("db","db"),("redis","redis")):
+    assert c["services"][service]["image"] == m[role]["tag"]
+    assert c["services"][service]["pull_policy"] == "never"
+print("CANDIDATE_COMPOSE_IMAGE_REFS=PASS")
+' "$bundle_path/manifest.json"
 compose config --format json | python3 -c '
 import json, sys
 c = json.load(sys.stdin)
