@@ -90,6 +90,24 @@ an open handle, sync before reporting close, enforce read/metadata limits
 and refuse unsupported mutations (links, chmod expansion, chown, mkdir,
 arbitrary setstat). No legacy sftp-server fallback in portable mode.
 
+The second component (issue #426), `tools/f02/portable/session.py`, implements
+the confined protocol-neutral session contract over this library. A production
+caller must run with a non-root sender UID/GID and provide a protected
+root-owned jail descriptor selected by the authenticated device binding (the
+future transport must verify all ancestors and the sealed policy). The
+virtual namespace is limited to /incoming and read-only /grants. An opaque
+handle pins the physical inode; reads, writes, stats and close verify that
+the authorized name still refers to that file. No replace, rename or removal
+of an open file, arbitrary permission changes, sparse writes or unbounded
+handles/chunks. Grants are regular root-owned, sender-group 0440 files with
+bounded numeric names and sizes; disappearance or replacement invalidates
+the handle. A failed write or sync cannot return a successful close. Incomplete
+or interrupted data still needs the existing independent publisher checks
+and receipt acceptance. Tests simulate device sessions on ordinary storage;
+the production UID/ancestor binding, real SSH/SFTP transport and client
+compatibility are separate required integration gates. This component
+does not start a listener, issue grants or finalize backups.
+
 Before runtime activation, extend bounded accounting to publisher copies,
 claims, run grants, protected metadata and temporary output. Approved
 aggregate device budgets plus publication and metadata allowance must fit

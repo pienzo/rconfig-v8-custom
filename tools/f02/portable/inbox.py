@@ -151,7 +151,7 @@ class _Inbox:
                 and usage.f_favail >= self._limits.reserve_inodes + new_files)
 
     @contextlib.contextmanager
-    def _existing(self, name, files, flags):
+    def _existing(self, name, files, flags, expected=None):
         require(valid_name(name) and name in files)
         fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                      dir_fd=self._fd)
@@ -159,9 +159,33 @@ class _Inbox:
             st = snapshot(fd, self._fd, name)
             regular(st, self._device, self._owner)
             require(fingerprint(st) == fingerprint(files[name]))
+            require(expected is None or (st.st_dev, st.st_ino) == expected)
             yield fd, st
         finally:
             os.close(fd)
+
+    def entries(self):
+        with self._guard:
+            files, _ = self._scan()
+            return dict(files)
+
+    def pin(self, name):
+        """Trusted session caller owns this read-only descriptor until close."""
+        with self._guard:
+            files, _ = self._scan()
+            with self._existing(name, files, os.O_RDONLY) as (fd, st):
+                require(stat.S_IMODE(st.st_mode) == 0o640)
+                return os.dup(fd)
+
+    def read(self, name, offset, length, expected=None):
+        require(type(offset) is int and 0 <= offset <= MAX_INTEGER
+                and type(length) is int and 0 <= length <= MAX_CHUNK)
+        with self._guard:
+            files, _ = self._scan()
+            with self._existing(name, files, os.O_RDONLY, expected) as (fd, st):
+                data = os.pread(fd, length, offset)
+                require(fingerprint(snapshot(fd, self._fd, name)) == fingerprint(st))
+                return data
 
     def create(self, name):
         with self._guard:
@@ -180,13 +204,13 @@ class _Inbox:
             finally:
                 os.close(fd)
 
-    def write(self, name, offset, data):
+    def write(self, name, offset, data, expected=None):
         require(type(offset) is int and offset >= 0 and type(data) is bytes
                 and 0 < len(data) <= MAX_CHUNK)
         with self._guard:
             ceiling = self._limit(name)
             files, total = self._scan()
-            with self._existing(name, files, os.O_WRONLY) as (fd, st):
+            with self._existing(name, files, os.O_WRONLY, expected) as (fd, st):
                 require(offset <= st.st_size)  # No sparse extension.
                 new_size = max(st.st_size, offset + len(data))
                 require(new_size <= ceiling
@@ -203,19 +227,19 @@ class _Inbox:
                 # A subsequent request/session recounts actual on-disk bytes.
                 return len(data)
 
-    def shrink(self, name, size):
+    def shrink(self, name, size, expected=None):
         require(type(size) is int and size >= 0)
         with self._guard:
             files, _ = self._scan()
-            with self._existing(name, files, os.O_WRONLY) as (fd, st):
+            with self._existing(name, files, os.O_WRONLY, expected) as (fd, st):
                 require(size <= st.st_size)
                 os.ftruncate(fd, size)
                 os.fsync(fd)
 
-    def sync(self, name):
+    def sync(self, name, expected=None):
         with self._guard:
             files, _ = self._scan()
-            with self._existing(name, files, os.O_RDONLY) as (fd, _):
+            with self._existing(name, files, os.O_RDONLY, expected) as (fd, _):
                 os.fsync(fd)
 
     def rename(self, old, new):

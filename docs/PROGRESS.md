@@ -5,7 +5,12 @@
 **Checkpoint:** 2026-12-23  
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #423 offline bundle accepted and merged; operator-reported independent exact image import passed. **New approved release gate #424:** standard portable Docker Compose deployment with guided first-run recommendations, no mandatory XFS/dedicated disk, host sshd/accounts/systemd or Docker socket. Host-managed profile remains optional. See [Portable Compose ADR](PORTABLE_COMPOSE.md). Full portable runtime, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval remain open.
+**Current gate:** PR #425 bounded portable inbox merged after 2/2 workflows, 7/7 jobs PASS. **Release gate #424** remains open: standard Compose + guided first run, all existing functions preserved. Issue #426 candidate adds a confined sender-session contract; real authenticated SFTP adapter, coordinator, aggregate storage budget, Compose integration, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval remain open.
+## 2026-12-23 — Portable inbox accepted; sender session candidate (#426)
+
+- PR #425 exact head `9fe5bfa370c13cbbe29f8e5116bd16a6d893ab24`: 2/2 workflows, 7/7 jobs PASS; 12 focused Python tests in hosted job 158731172929; 2443 passed / 12 skipped PHP (11867 assertions), supplemental 5/19. Merged `74de0cb4d2f83b0ade7bb7031ed51322eb206510`.
+- Issue #426 (refs #424): protocol-neutral sender session with a fixed virtual namespace, protected read-only grant files, stable pinned incoming inode handles, bounded handle/chunk counts, explicit mutation controls and lifetime publisher lock. Local 23/23 focused tests passed on ordinary filesystems including replacement, revocation, capacity, failed writes/sync, cross-device and concurrent requests; exact source and legacy publisher verified unchanged. No wire protocol listener yet; production root-owned ancestor/UID binding and actual client tests belong to the transport slice. No VM changes, no release publish, no external sends.
+
 ## 2026-12-23 — Portable Compose release direction (#424)
 
 - #423 tested exact head `391b7f2ca0b02d8b5a46d5ae004c95b7b28ca504`: 5/5 triggered workflows, 11/11 jobs PASS; 2443 passed / 12 skipped PHP (11867 assertions), supplemental 5/19; hosted job 158617610171 actual export, verify, load and Compose refs PASS plus prior production integration. Merged `8e7e236d7941b54480d04c647d18b140a665484e`, tree `6b5055931ba047cb190cd41bb92d164beb6f5369`; #422 closed.
