@@ -53,7 +53,8 @@ try {
     $envPath = productionEnvPath($root);
     $fingerprint = productionConfigFingerprint($root, $allowedAmbient, $managed);
     if ($managed) {
-        $approval = '/run/secrets/managed_runtime_approval';
+        $approval = getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1'
+            ? '/run/rconfig-config/managed_runtime_approval' : '/run/secrets/managed_runtime_approval';
         $expectedApproval = "managed-production-v1\n" . $fingerprint . "\n";
         productionRequire(is_file($approval) && ! is_link($approval) && fileowner($approval) === 0
             && filegroup($approval) === 0 && (fileperms($approval) & 0777) === 0444

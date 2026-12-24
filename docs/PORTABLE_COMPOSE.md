@@ -366,3 +366,63 @@ Artisan. This does not yet provision the live Laravel environment, wire
 the coordinator/reader mounts or enable the actual runtime. Compose
 must still isolate the reader and transport mounts from publisher key
 material and incorporate the enrollment into the authenticated wizard.
+
+## Live Managed portable Compose candidate (#436)
+
+The lab-only `compose.portable-managed.yaml` composes with the accepted
+`compose.portable.yaml`. The dormant configuration, administrator seal,
+database, Redis, TLS and application state remain intact. Provisioned storage
+and transport volumes are separate, and a third named volume receives a
+new root-sealed managed dotenv and approval derived from the exact dormant
+configuration and the generated publisher public key. The HMAC key is
+generated once, and repeated setup verifies existing bytes rather than
+overwriting. Missing/partial/changed config is refused.
+
+Current **disposable lab** transition after dormant first install:
+supply explicit `RCONFIG_PORTABLE_MANAGED_APPROVAL=managed-loopback-v1`,
+reviewed matching `RCONFIG_SFTP_IMAGE` (portable runtime target),
+existing image variables and canonical enrollment JSON on stdin. With
+`docker compose -f compose.portable.yaml -f compose.portable-managed.yaml`
+as the prefix, run
+`run --rm --no-deps -T managed-storage-init init < enrollment.json`, then
+`run --rm --no-deps -T managed-config-init`. This is intentionally staged:
+Docker volume subpaths must already exist before runtime container
+creation. Then recreate the three application roles and start SFTP and
+coordinator with `up -d --no-deps --force-recreate --wait app horizon scheduler sftp coordinator`.
+Setup services are profiled and offline. The bootstrap retains the
+original dormant config; initial deployment stays dormant by default.
+
+SFTP binds only 127.0.0.1 (default 22222), with only the quarantine subpath
+and protected read-only transport volume mounted. Horizon reads only the
+published subpath, read-only. App/scheduler have no publication mount.
+Coordinator receives the managed data, same publication subpath read-only
+and only per-UID policy subpath (not SSH host key). It verifies the
+publication inode and the publisher public key against the protected
+managed dotenv before running the closed Artisan contracts as UID 1000:GID
+33. The coordinator/SFTP roots are disposable writable container filesystems
+to reconstruct local Unix identities; app/scheduler/Horizon remain
+read-only containers. No Docker socket, host /etc, host account, systemd,
+disk formatting or kernel quota requirement. All managed data remains on
+one ordinary filesystem; logical quota limitations remain as documented.
+
+The enrollment is fixed for this candidate and now persisted canonically
+within the protected transport volume. An existing incomplete or older
+candidate without this seal requires explicit review, not automatic
+migration. Device approval is separately explicit via
+`run --rm --no-deps -T managed-storage-init enable-device <device-id>`
+(or `disable-device`); the same publication lock serializes changes.
+Approval permits grant/publication reconciliation, not rule activation,
+which must occur through the existing application lifecycle. Revoking
+publication approval is not revocation of the authenticated SFTP account.
+
+Hosted integration extends the already bootstrapped disposable stack:
+create a synthetic device/rule dormant, derive config, authenticate using
+the generated pinned host key, activate a one-time actual scheduler
+occurrence, wait for the real grant, reject the incomplete payload,
+upload the completion manifest, await actual Laravel/Horizon SUCCESS and
+verify the single admission and receipt, then suspend the rule, revoke
+device approval and recreate services without changing the SSH identity,
+config, receipt or file inode. No direct run/admission/receipt insertion.
+These are acceptance assertions awaiting hosted execution. The wizard,
+additional feature modes, customer TLS selection, flexible storage
+setup and independent VM validation still follow.

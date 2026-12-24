@@ -20,12 +20,14 @@ function productionEnvPath(string $root): string
     }
 
     $directory = '/run/rconfig-config';
+    $files = getenv('RCONFIG_PRODUCTION_RUNTIME') === 'managed-v1'
+        ? ['.', '..', '.env', 'managed_runtime_approval'] : ['.', '..', '.env'];
     productionRequire($profile === 'portable-v1'
         && ! file_exists($root . '/.env') && ! is_link($root . '/.env')
         && is_dir($directory) && ! is_link($directory) && realpath($directory) === $directory
         && fileowner($directory) === 0 && filegroup($directory) === 33
         && (fileperms($directory) & 0777) === 0750
-        && scandir($directory) === ['.', '..', '.env'], 'protected portable dotenv directory required');
+        && scandir($directory) === $files, 'protected portable dotenv directory required');
     $mounts = file('/proc/self/mountinfo', FILE_IGNORE_NEW_LINES);
     productionRequire(is_array($mounts), 'portable mount inventory unavailable');
     $count = 0;
@@ -47,7 +49,8 @@ function productionConfigFingerprint(string $root, array $allowedAmbient, bool $
 {
     $envPath = productionEnvPath($root);
     if (getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1') {
-        productionRequire(! $managed, 'portable managed profile not yet enabled');
+        productionRequire(! $managed || getenv('RCONFIG_PRODUCTION_RUNTIME') === 'managed-v1',
+            'explicit portable managed profile required');
         $allowedAmbient[] = 'RCONFIG_PORTABLE_CONFIG';
     }
     // Refuse ambient settings before Laravel loads any providers. The approved

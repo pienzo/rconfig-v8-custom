@@ -4,11 +4,11 @@ ARG RCONFIG_APP_IMAGE
 FROM ${RCONFIG_APP_IMAGE}
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 openssl \
+    && apt-get install -y --no-install-recommends python3 openssl passwd \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o root -g root -m 0755 /opt/f02/portable /opt/f02/publisher
 COPY publisher/publish.py publisher/issue_grant.py publisher/controller.py /opt/f02/publisher/
-COPY portable/inbox.py portable/session.py portable/sender_binding.py portable/budget.py portable/coordinator.py /opt/f02/portable/
+COPY portable/inbox.py portable/session.py portable/sender_binding.py portable/budget.py portable/coordinator.py portable/provision.py /opt/f02/portable/
 RUN chown -R root:root /opt/f02 && chmod -R go-w /opt/f02
 WORKDIR /opt/f02
 STOPSIGNAL SIGTERM

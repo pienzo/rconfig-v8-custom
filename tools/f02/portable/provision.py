@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 
-from portable.budget import Cap, add, free_guard, parse_budget
+from portable.budget import Cap, add, free_guard, parse_budget, publisher_lock
 from portable.inbox import Limits
 from portable.sender_binding import root_directory
 from publisher.publish import MAX_RECORD, Refused, basename, decode, fingerprint, require
@@ -188,7 +188,8 @@ def verify_runtime(runtime, policy):
                 == (entry["public_key"] + "\n").encode()
                 and read(runtime / "portable-bindings" / f"{uid}.json", 0o440, 0, uid)
                 == binding(entry, uid))
-    require(read(runtime / "provisioning-v1", 0o400) == b"attempt-v1\n")
+    require(read(runtime / "provisioning-v1", 0o400) == b"attempt-v1\n"
+            and read(runtime / "enrollment.json", 0o400) == serialized(policy))
     seal = decode(read(runtime / "provisioned-v1", 0o400, limit=MAX_RECORD))
     require(set(seal) == {"version", "policy", "host", "host_public", "publisher", "publisher_public"}
             and type(seal["version"]) is int and seal["version"] == 1
@@ -253,6 +254,7 @@ def provision(root, runtime, policy):
         free_guard(rootfd, Cap(MAX_INPUT, 16 + 6 * len(policy["devices"])), reserve_bytes, reserve_inodes)
         free_guard(runtimefd, Cap(MAX_INPUT, 16 + 2 * len(policy["devices"])), reserve_bytes, reserve_inodes)
         write(runtime / "provisioning-v1", b"attempt-v1\n", 0o400)
+        write(runtime / "enrollment.json", serialized(policy), 0o400)
         for name, mode, uid, gid in (
             ("grants", 0o750, 0, PUBLISHER), ("claims", 0o700, PUBLISHER, PUBLISHER),
             ("published", 0o750, 0, 33), ("quarantine", 0o755, 0, 0),
@@ -316,25 +318,67 @@ def account(name, uid, login):
             and all(p.pw_name == name or (p.pw_uid != uid and p.pw_gid != uid) for p in pwd.getpwall()))
 
 
-def accounts(policy):
+def accounts(policy, *, publisher=True):
     for entry, uid in identities(policy):
         account("f02-" + str(entry["device"]), uid, True)
-    account("f02-publisher", PUBLISHER, False)
+    if publisher:
+        account("f02-publisher", PUBLISHER, False)
+
+
+def stored_policy(runtime):
+    with contextlib.ExitStack() as stack:
+        root_directory(stack, str(runtime))
+    return parse(read(runtime / "enrollment.json", 0o400))
+
+
+def approval(root, runtime, device, enable):
+    policy = stored_policy(runtime)
+    verify_layout(root, runtime, policy)
+    require(device in {entry["device"] for entry in policy["devices"]})
+    marker = root / "portable-enabled" / str(device)
+    with contextlib.ExitStack() as stack:
+        fd = root_directory(stack, str(root))
+        with publisher_lock(fd):
+            if enable:
+                if marker.exists():
+                    require(read(marker, 0o400) == b"enabled-v1\n")
+                else:
+                    write(marker, b"enabled-v1\n", 0o400)
+            elif marker.exists() or marker.is_symlink():
+                require(read(marker, 0o400) == b"enabled-v1\n")
+                marker.unlink()
+                sync_dir(marker.parent)
 
 
 def main():
     require(os.geteuid() == 0 and Path("/.dockerenv").is_file()
-            and len(sys.argv) == 2 and sys.argv[1] in {"init", "verify", "accounts"})
+            and len(sys.argv) in (2, 3))
     os.umask(0o077)
-    policy = parse(sys.stdin.buffer.read(MAX_INPUT + 1))
-    if sys.argv[1] == "init":
-        provision(ROOT, RUNTIME, policy)
-    elif sys.argv[1] == "verify":
-        verify_layout(ROOT, RUNTIME, policy)
-    else:
+    operation = sys.argv[1]
+    if operation in {"init", "verify", "accounts"}:
+        require(len(sys.argv) == 2)
+        policy = parse(sys.stdin.buffer.read(MAX_INPUT + 1))
+        if operation == "init":
+            provision(ROOT, RUNTIME, policy)
+        elif operation == "verify":
+            verify_layout(ROOT, RUNTIME, policy)
+        else:
+            verify_runtime(RUNTIME, policy)
+            accounts(policy)
+        print("F02 portable provision: " + operation + " passed (not activated).")
+        return
+    require(os.environ.get("RCONFIG_PORTABLE_MANAGED_APPROVAL") == "managed-loopback-v1")
+    if operation == "sftp":
+        require(len(sys.argv) == 2)
+        policy = stored_policy(RUNTIME)
         verify_runtime(RUNTIME, policy)
-        accounts(policy)
-    print("F02 portable provision: " + sys.argv[1] + " passed (not activated).")
+        accounts(policy, publisher=False)
+        command(["/usr/sbin/sshd", "-t", "-f", "/etc/ssh/f02_sshd_config"])
+        os.execv("/usr/sbin/sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/f02_sshd_config"])
+    require(operation in {"enable-device", "disable-device"} and len(sys.argv) == 3
+            and re.fullmatch(r"[1-9][0-9]{0,9}", sys.argv[2]))
+    approval(ROOT, RUNTIME, int(sys.argv[2]), operation == "enable-device")
+    print("F02 portable device approval updated (not backup SUCCESS).")
 
 
 if __name__ == "__main__":
