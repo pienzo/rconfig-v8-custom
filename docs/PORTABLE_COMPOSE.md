@@ -108,6 +108,32 @@ the production UID/ancestor binding, real SSH/SFTP transport and client
 compatibility are separate required integration gates. This component
 does not start a listener, issue grants or finalize backups.
 
+The third component (issue #428) connects the session to real SFTP v3.
+OpenSSH authenticates a dedicated **container-local** sender account with
+a public key and executes only the forced subsystem. The fixed subsystem
+selects a root-owned 0440 policy by actual non-root UID/GID, checks every
+ancestor without following symlinks, validates the sealed device and limits,
+and holds the existing shared publisher lock. Twisted Conch implements the
+wire protocol; the adapter processes one bounded frame and one bounded reply
+at a time, closes on malformed/unanswered requests, caps directory/file
+handles and session lifetime, and advertises no alternate mutation extension.
+Ordinary OpenSSH client delivery/get/rename/chmod is verified on synthetic
+files; unsupported metadata, foreign grants, arbitrary paths and over-budget
+writes are refused. No shell, native sftp-server fallback, Docker socket,
+host account, host sshd configuration, disk formatting or systemd timer.
+
+The candidate runtime image is a separate build target using a hash-locked
+CPython 3.12 linux/amd64 wheel set (Twisted Conch 26.10.0 and dependencies);
+it has no keys, active sender accounts or default publication ports. The CI
+target adds synthetic-only tests and verifies the real SSH listener with
+two in-container users, loopback, and Docker --network none. The local
+OpenSSH client tests use direct subsystem mode, not public-key auth.
+Dependency/license review, immutable image release packaging, root-sealed
+account/host-key provisioning and rotation, full publisher/coordinator
+integration, actual Compose deployment/limits and independent acceptance
+remain required. This is not a standalone production installer or a
+backup SUCCESS authority.
+
 Before runtime activation, extend bounded accounting to publisher copies,
 claims, run grants, protected metadata and temporary output. Approved
 aggregate device budgets plus publication and metadata allowance must fit

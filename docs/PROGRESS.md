@@ -2,10 +2,15 @@
 
 **Cross-chat handoff and full roadmap:** [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) (verified history, all phases, blockers, next steps). See [issue #23](https://github.com/pienzo/rconfig-v8-custom/issues/23) for documentation tracking.
 
-**Checkpoint:** 2026-12-23  
+**Checkpoint:** 2026-12-24  
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #425 bounded portable inbox merged after 2/2 workflows, 7/7 jobs PASS. **Release gate #424** remains open: standard Compose + guided first run, all existing functions preserved. Issue #426 candidate adds a confined sender-session contract; real authenticated SFTP adapter, coordinator, aggregate storage budget, Compose integration, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval remain open.
+**Current gate:** PR #427 confined portable sender sessions merged after 2/2 workflows and 7/7 jobs PASS. **Release gate #424** remains open. Issue #428 candidate adds real SFTP v3 with a confined OpenSSH subsystem, sealed UID binding and isolated candidate image; authenticated listener CI pending. Portable coordinator/publisher aggregate budget, Compose integration and first-run wizard, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval remain open.
+## 2026-12-24 — Portable sender session accepted; real SFTP transport candidate (#428)
+
+- PR #427 exact head `54e5b939c1913ed410efcf97d0f5a53237563b30`: 2/2 workflows, 7/7 jobs PASS; 23 hosted Python tests (job 158792129765), 2443 passed / 12 skipped PHP (11867 assertions), supplemental 5/19, 517 frontend tests, separate MariaDB 31/279. Merged `e32ccb98b60219553e6a2c137d10505af16ef5be`, tree `fd8f6e38062131fb90c1120019017c218948ed2c`.
+- Issue #428 (refs #424): actual Twisted Conch SFTP v3 over fixed OpenSSH forced subsystem, protected per-UID policy and jail, bounded framing/replies/handles/lifetime, root-disabled key-only SSH and no alternate writer. Candidate container has no credentials, test users or default exposed host port. Local 27/27 focused tests PASS, including actual OpenSSH client direct subsystem transfer and refusals, wheel hashes dry-run, effective sshd configuration read-only, Python/shell syntax, prior storage/session/publisher unchanged. Hosted CI must build candidate and exercise real key authentication and isolation with two synthetic container-local senders on network-none Docker. Local executor has no Docker, so authenticated listener not yet verified here. No VM modifications, host disk prerequisites, provider sends or release publish; production initializer, coordinator, aggregate publisher budget and full Compose/wizard remain open.
+
 ## 2026-12-23 — Portable inbox accepted; sender session candidate (#426)
 
 - PR #425 exact head `9fe5bfa370c13cbbe29f8e5116bd16a6d893ab24`: 2/2 workflows, 7/7 jobs PASS; 12 focused Python tests in hosted job 158731172929; 2443 passed / 12 skipped PHP (11867 assertions), supplemental 5/19. Merged `74de0cb4d2f83b0ade7bb7031ed51322eb206510`.
