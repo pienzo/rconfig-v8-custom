@@ -106,3 +106,6 @@ cmp grant-2.json /var/lib/rconfig-f02/quarantine/2/grants/2.json
 test ! -e stolen
 test ! -e foreign
 echo 'F02_PORTABLE_AUTHENTICATED_SFTP=PASS'
+# The same authenticated client now drives real grant/publication/claim
+# creation against a synthetic CLI contract. No real database or SUCCESS.
+PYTHONPATH=/opt/f02 python3 -B -m portable.check_coordinator

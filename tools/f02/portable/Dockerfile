@@ -22,3 +22,5 @@ ENTRYPOINT ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/f02_sshd_config"]
 
 FROM runtime AS ci
 COPY portable/test_inbox.py portable/test_session.py portable/test_wire.py portable/test_authenticated.sh /opt/f02/portable/
+COPY publisher/controller.py publisher/issue_grant.py /opt/f02/publisher/
+COPY portable/budget.py portable/coordinator.py portable/test_budget.py portable/check_coordinator.py /opt/f02/portable/

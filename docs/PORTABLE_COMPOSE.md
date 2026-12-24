@@ -146,6 +146,58 @@ claim that unrelated applications cannot fill the host filesystem.
 Benchmark scans and concurrent device traffic before declaring production
 sizing. The optional XFS profile can still give kernel-enforced isolation.
 
+## Portable coordinator and aggregate budget candidate (#430)
+
+The coordinator is a separate, inactive candidate derived from the exact
+application image (`tools/f02/portable/Coordinator.Dockerfile`). It calls only
+the existing three F02 Artisan contracts through a fixed local CLI, as UID
+1000:GID 33 with no added groups, input on stdin and bounded response, after
+validating the read-only reader mount is the same directory inode as the
+published subtree. It has no network command API or Docker socket. Existing
+host-managed controller behavior is preserved; package-relative imports and
+an optional inherited lock descriptor allow reuse of the grant/publisher
+orchestration without changing the signed envelope, admission or receipt
+semantics. The publisher runs as the distinct configured UID.
+
+The root-sealed portable layout has `portable-ready-v1` (0400,
+`portable-layout-validated\n`), `portable-publisher.lock` (0444 empty), and
+`portable-enabled/<device>` (0400, `enabled-v1\n`) explicit approvals.
+`automation.json`, `device-bindings.json` and per-UID binding records retain
+their existing contracts. The new `portable-budget.json` (0600) contains
+version 1, total/publication/metadata objects with integer bytes/files, and
+reserve_bytes/reserve_inodes. All selected inbox caps plus separately
+approved publication and metadata caps must fit the total. Fixed metadata
+files, directories, lock/approval inodes, unused partial grant/claim/copy
+records and final files are included; the isolated root-sealed per-UID
+configuration directory is bounded by the device count and individual
+record length, outside the managed-data allowance. Protected layout must
+be initialized before activation; no arbitrary extra directories are
+accepted. All managed data directories must share a filesystem.
+
+Before grant creation and publication the coordinator recounts data and
+tests prospective growth, including both protected grant copies and
+completion manifest room. The global publication lock spans the check,
+grant and publication, and is inherited by the publisher child (remains
+held if the parent dies); SFTP still takes its independent per-device
+session lock. Persisted claims recover the same inode without reserving
+another publication copy. Grant eligibility is a headroom check, not an
+exclusive future slot: actual publication is rechecked under the lock.
+Independent sender writes remain bounded by sealed caps. Logical
+accounting is not physical allocation enforcement; concurrent unrelated
+filesystem writers can exhaust headroom. Unknown objects or exhausted
+caps refuse growth; no automatic deletion. Scan sizing and filesystem
+compatibility still need integrated acceptance.
+
+The hosted disposable authenticated SFTP test additionally exercises
+real grant issuance, incomplete and bad-digest refusal, successful signed
+publication, a simulated lost admission response and same-inode retry,
+global lock inheritance, revocation and budget exhaustion using a
+**synthetic CLI contract**. This does not prove live Laravel admission
+or receipt acceptance on the new profile. The separate coordinator image,
+Compose init/profile, read-only subpath identity, UID provisioning,
+native/local-presence/managed features and actual application/Horizon
+recovery must still pass integrated deployment acceptance before enablement.
+
 ## First-run experience (required, not yet implemented)
 
 The distribution entry point should be a simple documented
