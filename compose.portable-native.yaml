@@ -1,0 +1,14 @@
+# Opt-in Core device access. Only the worker gets the routed bridge.
+# Compatible with dormant or Managed portable profiles. No host port,
+# extra capabilities, host networking, or changes to storage.
+services:
+  horizon:
+    networks:
+      backend: {}
+      device_egress:
+        gw_priority: 1
+
+networks:
+  device_egress:
+    driver: bridge
+    internal: false

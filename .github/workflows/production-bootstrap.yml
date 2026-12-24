@@ -78,6 +78,21 @@ jobs:
           assert set(stack.hashes()) == pc.BASE_SERVICES == set(base["services"])
           assert set(stack.hashes(True)) == pc.BASE_SERVICES | set(pc.ROLES)
           assert set(managed["services"]) == pc.BASE_SERVICES | set(pc.ROLES) | pc.SETUP
+          for managed_mode in (False, True):
+              dormant = stack.config(managed_mode)
+              routed = stack.config(managed_mode, True)
+              old_hashes, new_hashes = stack.hashes(managed_mode), stack.hashes(managed_mode, True)
+              assert set(old_hashes) == set(new_hashes)
+              assert {key for key in old_hashes if old_hashes[key] != new_hashes[key]} == {"horizon"}
+              assert routed["networks"].pop("device_egress").get("internal", False) is False
+              assert routed["networks"] == dormant["networks"]
+              h = routed["services"]["horizon"]
+              assert h["networks"].pop("device_egress")["gw_priority"] == 1
+              # Compose represents empty endpoint options as null or {}.
+              h["networks"]["backend"] = {}
+              dormant["services"]["horizon"]["networks"]["backend"] = {}
+              assert routed["services"] == dormant["services"]
+          print("PORTABLE_NATIVE_COMPOSE_HASHES=PASS")
           print("PORTABLE_COMMISSION_COMPOSE_HASH_CLI=PASS")
           PYHASH
       - name: Validate protected config derivation before build

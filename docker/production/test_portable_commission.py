@@ -38,7 +38,10 @@ class PlanTests(unittest.TestCase):
     def test_unsupported_or_changed_inputs(self):
         for section, key, value in (
             ("workload", "storage", "existing_directory"),
-            ("workload", "backup_modes", ["native", "managed_sftp"]),
+            ("workload", "backup_modes", ["managed_sftp", "managed_sftp"]),
+            ("workload", "backup_modes", ["native", "local_presence"]),
+            ("workload", "backup_modes", []),
+            ("workload", "backup_modes", [{"untrusted": True}]),
             ("workload", "notification_channels", ["email"]),
             ("workload", "devices", True),
             ("workload", "devices", 10001),
@@ -53,6 +56,37 @@ class PlanTests(unittest.TestCase):
                 doc[section][key] = value
                 with self.assertRaises(pc.Refused):
                     self.validate(doc)
+
+    def test_native_and_combined_plans(self):
+        for modes in (["native"], ["native", "managed_sftp"], ["managed_sftp", "native"]):
+            doc = plan()
+            doc["workload"]["backup_modes"] = modes
+            self.assertEqual(self.validate(doc)["backup_modes"], modes)
+
+    def test_native_env_does_not_require_sftp_image(self):
+        env = dict.fromkeys(pc.IMAGE_VARS[:-1], "reviewed:image")
+        env["RCONFIG_PORTABLE_LAB_APPROVAL"] = "loopback-only-v1"
+        with patch.dict(os.environ, env, clear=True):
+            self.assertNotIn("RCONFIG_SFTP_IMAGE", pc.environment(False))
+            with self.assertRaises(pc.Refused):
+                pc.environment(True)
+
+    def test_mismatched_profile_approval_and_enrollment(self):
+        for modes, enrollment, approval in (
+            (["native"], [], pc.APPROVAL),
+            (["native"], ["--enrollment", "foreign"], "native-loopback-v1"),
+            (["native", "managed_sftp"], [], "managed-native-loopback-v1"),
+            (["managed_sftp"], ["--enrollment", "foreign"], "native-loopback-v1"),
+        ):
+            doc = plan()
+            doc["workload"]["backup_modes"] = modes
+            argv = ["commission", "--project", "test", "--plan", "plan",
+                    "--apply", "--approval", approval, *enrollment]
+            with self.subTest(modes=modes, approval=approval), patch("sys.argv", argv), \
+                    patch.object(pc, "read_file", return_value=json.dumps(doc).encode()), \
+                    patch.object(pc, "Stack") as stack:
+                self.assertEqual(pc.main(), 1)
+                stack.assert_not_called()
 
     def test_not_approval_or_applied_state(self):
         for key, value in (("version", True), ("applied", True), ("plan_only", False), ("approval", "yes")):
@@ -105,8 +139,8 @@ class HashTests(unittest.TestCase):
             self.assertEqual(stack.hashes(), {"app": "a" * 64, "scheduler": "b" * 64})
             self.assertEqual(stack.hashes(True), {"app": "a" * 64, "scheduler": "b" * 64})
             self.assertEqual(cmd.call_count, 2)
-            self.assertEqual(cmd.call_args_list[0].args, (["config", "--hash=*"], "Compose config hash", False))
-            self.assertEqual(cmd.call_args_list[1].args, (["config", "--hash=*"], "Compose config hash", True))
+            self.assertEqual(cmd.call_args_list[0].args, (["config", "--hash=*"], "Compose config hash", False, False))
+            self.assertEqual(cmd.call_args_list[1].args, (["config", "--hash=*"], "Compose config hash", True, False))
 
     def test_invalid_or_duplicate_hash_output_refused(self):
         stack = pc.Stack("synthetic", {})
@@ -117,20 +151,56 @@ class HashTests(unittest.TestCase):
                     stack.hashes()
 
 
+class NetworkTests(unittest.TestCase):
+    def test_existing_foreign_and_shared_native_network_refused(self):
+        stack = pc.Stack("synthetic", {})
+        name = "synthetic_device_egress"
+        cfg = {"networks": {"device_egress": {"name": name, "internal": False}}}
+        stack.command = Mock(return_value=(name + "\n").encode())
+        info = {"Driver": "bridge", "Internal": False, "Labels": {
+            "com.docker.compose.project": "synthetic", "com.docker.compose.network": "device_egress"},
+            "Containers": {"horizon": {}}}
+        stack.decode = Mock(return_value=[info])
+        stack.networks(cfg, {"device_egress"}, "horizon")
+        for changed in (
+            info | {"Labels": {}},
+            info | {"Internal": True},
+            info | {"Containers": {"horizon": {}, "foreign": {}}},
+        ):
+            stack.decode.return_value = [changed]
+            with self.assertRaises(pc.Refused):
+                stack.networks(cfg, {"device_egress"}, "horizon")
+
+    def test_missing_native_network_only_allowed_before_commission(self):
+        stack = pc.Stack("synthetic", {})
+        cfg = {"networks": {"device_egress": {"name": "synthetic_device_egress"}}}
+        stack.command = Mock(return_value=b"")
+        stack.networks(cfg, set())
+        with self.assertRaises(pc.Refused):
+            stack.networks(cfg, {"device_egress"})
+
+
 class SequenceTests(unittest.TestCase):
     def setUp(self):
         self.stack = pc.Stack("synthetic", {})
         self.base = dict.fromkeys(pc.BASE_SERVICES, "base")
         self.managed = self.base | dict.fromkeys(pc.ROLES, "managed")
+        self.native = self.base | {"horizon": "native"}
+        self.combined = self.managed | {"horizon": "combined"}
         self.policy = {"devices": [{"device": 1, "rule": 1}]}
         s = self.stack
-        base = {"volumes": {"storage": {}}}
-        managed = {"volumes": {"storage": {}, "managed_data": {}}}
-        s.config = Mock(side_effect=lambda managed_mode=False: managed if managed_mode else base)
-        s.images = Mock(side_effect=lambda cfg: self.managed if cfg is managed else self.base)
-        s.hashes = Mock(side_effect=lambda managed_mode=False: self.managed if managed_mode else self.base)
+        ids = {(False, False): self.base, (True, False): self.managed,
+               (False, True): self.native, (True, True): self.combined}
+        configs = {mode: {"volumes": {"storage": {}} | ({"managed_data": {}} if mode[0] else {}),
+                          "networks": {"backend": {}, "ingress": {}} | ({"device_egress": {}} if mode[1] else {}),
+                          "profile": mode} for mode in ids}
+        s.config = Mock(side_effect=lambda managed=False, native=False: configs[(managed, native)])
+        s.images = Mock(side_effect=lambda cfg: ids[cfg["profile"]])
+        s.hashes = Mock(side_effect=lambda managed=False, native=False: ids[(managed, native)])
         s.volumes = Mock()
+        s.networks = Mock()
         s.check_rules = Mock()
+        s.check_native_work = Mock()
         s.compose = Mock()
 
     def test_read_only_check(self):
@@ -152,6 +222,51 @@ class SequenceTests(unittest.TestCase):
         self.stack.snapshot = Mock(side_effect=[pc.Refused("not dormant"), self.managed, self.managed])
         self.stack.commission(self.policy, b"{}", True)
         self.assertEqual(self.stack.compose.call_count, 2)
+
+    def test_native_initial_apply_only_horizon(self):
+        self.stack.snapshot = Mock(side_effect=[self.base, self.base, self.native])
+        self.stack.commission({"devices": []}, None, True, False, True)
+        call = self.stack.compose.call_args
+        self.assertEqual(self.stack.compose.call_count, 1)
+        self.assertEqual(call.args[0][-1:], ["horizon"])
+        self.assertEqual(call.args[2:], (False, True))
+        self.assertEqual(self.stack.check_native_work.call_count, 2)
+
+    def test_native_repeat_no_writes(self):
+        self.stack.snapshot = Mock(side_effect=[pc.Refused("not base"), self.native, self.native])
+        self.stack.commission({"devices": []}, None, True, False, True)
+        self.stack.compose.assert_not_called()
+
+    def test_managed_add_native_preserves_other_roles(self):
+        self.stack.snapshot = Mock(side_effect=[pc.Refused("not dormant"), self.managed, self.managed, self.combined])
+        self.stack.commission(self.policy, b"{}", True, True, True)
+        self.assertEqual(self.stack.compose.call_count, 3)
+        self.assertEqual(self.stack.compose.call_args.args[0][-1:], ["horizon"])
+        self.assertEqual(self.stack.compose.call_args.args[2:], (True, True))
+
+    def test_native_add_managed(self):
+        self.stack.snapshot = Mock(side_effect=[pc.Refused("not dormant"), pc.Refused("not managed"),
+                                                self.native, self.native, self.combined])
+        self.stack.commission(self.policy, b"{}", True, True, True)
+        self.assertEqual(self.stack.compose.call_args.args[0][-5:], list(pc.ROLES))
+
+    def test_reject_recreation_of_unrelated_service(self):
+        self.stack.snapshot = Mock(side_effect=[self.base, self.base, self.native | {"db": "unexpected"}])
+        with self.assertRaises(pc.Refused):
+            self.stack.commission({"devices": []}, None, True, False, True)
+
+    def test_native_work_refused_before_writes(self):
+        self.stack.snapshot = Mock(return_value=self.base)
+        self.stack.check_native_work.side_effect = pc.Refused("busy")
+        with self.assertRaises(pc.Refused):
+            self.stack.commission({"devices": []}, None, True, False, True)
+        self.stack.compose.assert_not_called()
+
+    def test_native_downgrade_refused(self):
+        self.stack.snapshot = Mock(side_effect=pc.Refused("combined runtime is not subset"))
+        with self.assertRaises(pc.Refused):
+            self.stack.commission({"devices": []}, None, True, False, True)
+        self.stack.compose.assert_not_called()
 
     def test_abort_after_storage_refusal(self):
         self.stack.snapshot = Mock(return_value=self.base)
