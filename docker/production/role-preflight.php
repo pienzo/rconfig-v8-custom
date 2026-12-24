@@ -50,6 +50,7 @@ try {
             && (int) $port <= 65535, 'explicit HTTPS bind and port required');
         $allowedAmbient = array_merge($allowedAmbient, ['RCONFIG_PRODUCTION_HTTPS', 'RCONFIG_HTTPS_BIND_IP', 'RCONFIG_HTTPS_PORT']);
     }
+    $envPath = productionEnvPath($root);
     $fingerprint = productionConfigFingerprint($root, $allowedAmbient, $managed);
     if ($managed) {
         $approval = '/run/secrets/managed_runtime_approval';
@@ -96,7 +97,8 @@ try {
     $app = require $root . '/bootstrap/app.php';
     $app->make(Kernel::class)->bootstrap();
     productionRequire(! $app->configurationIsCached() && $app->environmentFile() === '.env'
-        && hash_file('sha256', $root . '/.env') === $fingerprint, 'protected dotenv selection');
+        && $app->environmentFilePath() === $envPath
+        && hash_file('sha256', $envPath) === $fingerprint, 'protected dotenv selection');
 
     if ($https === 'direct-v1') {
         $origin = parse_url((string) config('app.url'));
@@ -167,7 +169,7 @@ try {
         productionRequire(config('external-backups.intake_root') === '/run/rconfig-f02/published'
             && config('external-backups.safe_digest_binary') === '/usr/local/libexec/rconfig-f02-safe-digest'
             && config('external-backups.max_digest_bytes') === 104857600, 'managed intake configuration mismatch');
-        $dotenv = file_get_contents($root . '/.env');
+        $dotenv = file_get_contents($envPath);
         foreach ([
             'RCONFIG_F02_PUBLISHER_PUBLIC_KEY' => 'external-backups.publisher_public_key',
             'RCONFIG_F02_RECEIPT_HMAC_KEY' => 'external-backups.receipt_hmac_key',

@@ -20,6 +20,11 @@ $app = new Application(
     $_ENV['APP_BASE_PATH'] ?? dirname(__DIR__)
 );
 
+// Explicit portable Compose mode: a directory volume, not a host .env bind.
+if (getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1') {
+    $app->useEnvironmentPath('/run/rconfig-config');
+}
+
 /*
 |--------------------------------------------------------------------------
 | Bind Important Interfaces

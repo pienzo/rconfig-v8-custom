@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Disposable GitHub-hosted CI only. No user data or host setup.
+set -euo pipefail
+test "${GITHUB_ACTIONS:-}" = true
+test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+[[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
+[[ "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+project="rconfig-portable-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+export RCONFIG_PORTABLE_LAB_APPROVAL=loopback-only-v1
+export RCONFIG_HTTPS_PORT=28443
+export RCONFIG_TIMEZONE=Europe/Rome
+origin="https://127.0.0.1:$RCONFIG_HTTPS_PORT"
+dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "$@"; }
+for kind in container volume network; do
+    test -z "$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")"
+done
+test -z "$(ss -H -ltn 'sport = :28443')"
+for image in "$RCONFIG_APP_IMAGE" "$RCONFIG_INIT_IMAGE" "$RCONFIG_DB_IMAGE" "$RCONFIG_REDIS_IMAGE"; do
+    docker image inspect "$image" >/dev/null
+done
+fixture="$(mktemp -d)"
+chmod 700 "$fixture"
+cleanup() {
+    dc down --volumes --timeout 120 >/dev/null 2>&1 || true
+    rm -rf -- "$fixture"
+}
+trap cleanup EXIT
+dc config --format json >"$fixture/compose.json"
+python3 - "$fixture/compose.json" <<'PY'
+import json,sys
+s=json.load(open(sys.argv[1]))["services"]
+assert set(s)=={"init","db","redis","bootstrap","app","horizon","scheduler"}
+assert s["init"]["network_mode"]=="none"
+assert not s["init"].get("ports")
+for name, service in s.items():
+    assert not service.get("privileged")
+    assert service.get("pull_policy")=="never"
+    for volume in service.get("volumes",[]):
+        assert "docker.sock" not in str(volume)
+        if volume["type"]=="bind":
+            assert name=="redis" and volume["source"].endswith("/docker/staging/redis-init.sh")
+            assert volume.get("read_only") is True
+    if name!="app":
+        assert not service.get("ports")
+    if name in {"app","horizon","scheduler"}:
+        assert "admin_auth" not in [v.get("source") for v in service["volumes"]]
+        assert service["depends_on"]["bootstrap"]["condition"]=="service_completed_successfully"
+assert s["app"]["ports"][0]["host_ip"]=="127.0.0.1"
+print("PORTABLE_COMPOSE_CONTRACT=PASS")
+PY
+start() {
+    dc up -d --wait --wait-timeout 300
+    for role in app horizon scheduler db redis; do
+        cid="$(dc ps -q "$role")"
+        test "$(docker inspect -f '{{.State.Health.Status}}' "$cid")" = healthy
+    done
+    for role in init bootstrap; do
+        cid="$(dc ps -aq "$role")"
+        test "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$cid")" = "exited 0"
+    done
+}
+fingerprints() {
+    dc run --rm --no-deps -T --entrypoint sha256sum init \
+        /run/rconfig-init/config/.env /run/rconfig-init/db/mariadb_root_password \
+        /run/rconfig-init/db/mariadb_app_password /run/rconfig-init/redis/redis.conf \
+        /run/rconfig-init/admin/admin_password /run/rconfig-init/tls/rconfig_https_chain \
+        /run/rconfig-init/tls/rconfig_https_key
+}
+dbfingerprint() {
+    dc exec -T horizon php -r '
+    require "vendor/autoload.php";
+    Illuminate\Support\Env::disablePutenv();
+    $a=require "bootstrap/app.php";
+    $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $db=Illuminate\Support\Facades\DB::class;
+    echo hash("sha256",json_encode([$db::table("migrations")->orderBy("id")->get(),$db::table("users")->orderBy("id")->get(["id","email","password"])])), PHP_EOL;'
+}
+start
+dc logs --no-color init | grep -q 'PORTABLE_INIT=CREATED'
+dc logs --no-color bootstrap | grep -q 'PRODUCTION_BOOTSTRAP_OK'
+before="$(fingerprints)"
+db_before="$(dbfingerprint)"
+umask 077
+dc exec -T app cat /run/secrets/rconfig_https_chain >"$fixture/cert.pem"
+dc run --rm --no-deps -T --entrypoint cat bootstrap /run/secrets/admin_password >"$fixture/password"
+web() { curl --noproxy '*' --cacert "$fixture/cert.pem" --max-time 10 -sS "$@"; }
+test "$(web -c "$fixture/cookies" -o "$fixture/login.html" -w '%{http_code}' "$origin/login")" = 200
+python3 - "$fixture/login.html" "$fixture/password" <<'PY' | \
+    web -b "$fixture/cookies" -c "$fixture/cookies" -H 'Content-Type: application/x-www-form-urlencoded' \
+        -H "Origin: $origin" -e "$origin/login" --data-binary @- -o /dev/null -w '%{http_code} %{redirect_url}' "$origin/login" >"$fixture/redirect"
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlencode
+import sys
+class Parser(HTMLParser):
+    token=None
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=="meta" and a.get("name")=="csrf-token":
+            self.token=a.get("content")
+p=Parser()
+p.feed(Path(sys.argv[1]).read_text())
+assert p.token
+print(urlencode({"_token":p.token,"username":"rconfig-admin@example.invalid","password":Path(sys.argv[2]).read_text().strip()}),end="")
+PY
+test "$(cat "$fixture/redirect")" = "302 $origin/dashboard"
+test "$(web -b "$fixture/cookies" -o /dev/null -w '%{http_code}' "$origin/dashboard")" = 200
+echo "PORTABLE_AUTHENTICATED_DASHBOARD=PASS"
+dc down --timeout 120
+start
+dc logs --no-color init | grep -q 'PORTABLE_INIT=EXISTING'
+dc logs --no-color bootstrap | grep -q 'PRODUCTION_ROLE_PREFLIGHT=PASS'
+test "$before" = "$(fingerprints)"
+test "$db_before" = "$(dbfingerprint)"
+test "$(web -o /dev/null -w '%{http_code}' "$origin/login")" = 200
+echo "PORTABLE_FIRST_INSTALL_AND_RECREATE=PASS"

@@ -259,3 +259,64 @@ Docker socket, no silent memory/disk limits or network changes.
 
 No change to the already accepted host-mode controller, publisher, Core
 DB schema, scheduler, GUI or transport in this initial component slice.
+
+## Single-command dormant first-install candidate
+
+The initial portable deployment has one standalone `compose.portable.yaml`.
+It is intentionally **loopback-only and laboratory-only** until the wizard,
+trusted certificate provisioning, managed SFTP wiring, and other feature
+profiles are finished and validated. It uses no host users, host systemd,
+host SSH service, Docker socket, XFS or dedicated disk. No formatting.
+It requires a Compose version supporting completed-service dependencies and
+network gateway priority, a reviewed set of four locally available images
+(app, DB, Redis, and Python coordinator derived from that exact app), and
+working ordinary Docker volumes.
+
+For a fresh disposable lab project only, select the reviewed references
+through `RCONFIG_APP_IMAGE`, `RCONFIG_INIT_IMAGE`,
+`RCONFIG_DB_IMAGE`, `RCONFIG_REDIS_IMAGE`; set
+`RCONFIG_PORTABLE_LAB_APPROVAL=loopback-only-v1`, optionally
+`RCONFIG_HTTPS_PORT` (default 18443, unprivileged ports only) and
+`RCONFIG_TIMEZONE` (default UTC). Run:
+
+```sh
+docker compose -f compose.portable.yaml up -d --wait
+```
+
+The offline initializer is the only service with write access to the
+separate credential volumes. It generates an APP_KEY, independent DB,
+Redis and administrator credentials, and a per-install self-signed loopback
+certificate. It seals a root-only manifest containing file identities by
+content digest, config origin and timezone. An attempt fence is synced
+before writing secrets; an incomplete, altered or inconsistent config
+refuses without replacement. On recreation the initializer verifies the
+seal and requires the completed storage marker and existing data volumes. An
+interrupted first install requires explicit recovery, not an automatic retry.
+The existing strict bootstrap creates the database and replaces the
+Core default administrator; subsequent bootstrap starts verify the existing
+completion marker, DB migration ledger, sealed admin and Redis identity,
+without reseeding or migrating. Application, scheduler and Horizon receive
+read-only configuration; only the app receives TLS keys, and no main role
+receives the bootstrap administrator file. The legacy profile still uses
+the original protected host file mounts. All optional custom runtime gates
+remain closed in this candidate.
+
+For an authorized local Docker operator in the lab, the first-run admin is
+`rconfig-admin@example.invalid`. The unique password and certificate are
+recoverable from the private volumes, not in logs or in Git:
+`docker compose -f compose.portable.yaml run --rm --no-deps -T --entrypoint cat bootstrap /run/secrets/admin_password`
+(only retrieve privately, never paste to chat or logs);
+`docker compose -f compose.portable.yaml exec -T app cat /run/secrets/rconfig_https_chain`
+for explicit trust/pinning. A browser on another machine may use a private
+SSH tunnel to the loopback binding. Do not ignore certificate warnings for
+a customer deployment. TLS rotation, one-time wizard authorization, and
+non-loopback deployment require subsequent explicitly reviewed changes.
+
+Do not remove volumes, modify the sealed configuration or regenerate
+credentials in place. Backup and restore all state volumes together;
+losing only some of them is not a supported reinstall/upgrade path.
+The hosted test must verify authenticated HTTPS and complete container
+recreation with the same secrets, DB ledger and admin hash. This does not
+yet exercise portable Managed SFTP against live Laravel, alternative
+storage, resource sizing, or notifications; the complete release is not
+approved until these are integrated and independently accepted.

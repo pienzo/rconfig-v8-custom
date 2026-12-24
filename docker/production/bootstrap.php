@@ -67,7 +67,7 @@ try {
     foreach (['/run/secrets/notification_runtime_config', '/run/secrets/notification_runtime_approval'] as $path) {
         productionRequire(! file_exists($path) && ! is_link($path), 'notification runtime forbidden during bootstrap');
     }
-    $envPath = $root . '/.env';
+    $envPath = productionEnvPath($root);
     $envFingerprint = productionConfigFingerprint($root, ['RCONFIG_PRODUCTION_BOOTSTRAP', 'RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL']);
     $adminPath = '/run/secrets/admin_password';
     productionRequire(is_file($adminPath) && ! is_link($adminPath) && is_readable($adminPath)
@@ -91,6 +91,7 @@ try {
     $app = require $root . '/bootstrap/app.php';
     $app->make(Kernel::class)->bootstrap();
     productionRequire(! $app->configurationIsCached() && $app->environmentFile() === '.env'
+        && $app->environmentFilePath() === $envPath
         && hash_file('sha256', $envPath) === $envFingerprint, 'protected dotenv selection');
 
     $profile = BootstrapProfile::Production;

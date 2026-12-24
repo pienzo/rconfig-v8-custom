@@ -16,7 +16,7 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
 
     public function __construct(private readonly BootstrapProfile $profile = BootstrapProfile::Staging)
     {
-        $env = base_path('.env');
+        $env = $this->envPath();
         $key = config('app.key');
 
         // In-memory digests only; never include the APP_KEY or digest in logs.
@@ -90,12 +90,12 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
             || ! is_string($key)
             || preg_match('/\Abase64:[A-Za-z0-9+\/]{43}=\z/D', $key) !== 1
             || $this->initialEnvFingerprint === false
-            || ! $this->protectedFile(base_path('.env'))
+            || ! $this->protectedFile($this->envPath())
             || ! $this->protectedFile($this->profile->adminFile())) {
             return false;
         }
 
-        $currentEnvFingerprint = @hash_file('sha256', base_path('.env'));
+        $currentEnvFingerprint = @hash_file('sha256', $this->envPath());
 
         return is_string($currentEnvFingerprint)
             && hash_equals($this->initialEnvFingerprint, $currentEnvFingerprint)
@@ -249,6 +249,16 @@ final class StagingBootstrapContainerGate implements StagingBootstrapRuntimeGate
         }
 
         return config('local-backup-presence.roots') === [];
+    }
+
+    private function envPath(): string
+    {
+        if ($this->profile === BootstrapProfile::Production
+            && getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1') {
+            return '/run/rconfig-config/.env';
+        }
+
+        return base_path('.env');
     }
 
     private function protectedFile(string $path): bool

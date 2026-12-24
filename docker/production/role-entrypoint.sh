@@ -31,7 +31,17 @@ mount_mode() {
 }
 
 mount_mode / ro || fail 'read-only container root required'
-mount_mode "$root/.env" ro || fail 'protected dotenv must be an explicit read-only mount'
+dotenv="$root/.env"
+portable=${RCONFIG_PORTABLE_CONFIG:-}
+case "$portable" in
+    '') mount_mode "$dotenv" ro || fail 'protected dotenv must be an explicit read-only mount' ;;
+    portable-v1)
+        [ "$profile" = dormant-v1 ] || fail 'portable managed profile not yet enabled'
+        dotenv=/run/rconfig-config/.env
+        mount_mode /run/rconfig-config ro || fail 'portable configuration volume must be read-only'
+        ;;
+    *) fail 'invalid portable configuration profile' ;;
+esac
 mount_mode "$root/storage" rw || fail 'persistent storage mount required'
 mount_mode "$root/bootstrap/cache" rw || fail 'writable bootstrap cache mount required'
 LC_ALL=C awk '$1 == "NoNewPrivs:" && $2 == 1 { ok=1 } END { exit !ok }' /proc/self/status ||
@@ -54,10 +64,22 @@ tls_profile=${RCONFIG_PRODUCTION_HTTPS:-}
 tls_chain=/run/secrets/rconfig_https_chain
 tls_key=/run/secrets/rconfig_https_key
 if [ "$tls_profile" = direct-v1 ] && [ "$role" = app ]; then
-    for path in "$tls_chain" "$tls_key"; do
-        [ -f "$path" ] && [ ! -L "$path" ] && mount_mode "$path" ro ||
-            fail 'HTTPS certificate and key must be read-only file mounts'
-    done
+    if [ "$portable" = portable-v1 ]; then
+        mount_mode /run/secrets ro &&
+            [ "$(stat -c '%u:%g:%a' /run/secrets)" = 0:0:700 ] &&
+            [ ! -L /run/secrets ] ||
+            fail 'portable TLS volume must be protected and read-only'
+        LC_ALL=C awk 'index($5, "/run/secrets/") == 1 { found=1 } END { exit found }' /proc/self/mountinfo ||
+            fail 'nested TLS mounts forbidden'
+        for path in "$tls_chain" "$tls_key"; do
+            [ -f "$path" ] && [ ! -L "$path" ] || fail 'portable TLS credential missing'
+        done
+    else
+        for path in "$tls_chain" "$tls_key"; do
+            [ -f "$path" ] && [ ! -L "$path" ] && mount_mode "$path" ro ||
+                fail 'HTTPS certificate and key must be read-only file mounts'
+        done
+    fi
     [ "$(stat -c '%u:%g:%a' "$tls_chain")" = 0:0:444 ] &&
         [ "$(stat -c '%u:%g:%a' "$tls_key")" = 0:0:400 ] ||
         fail 'protected HTTPS certificate and key permissions required'
@@ -158,7 +180,7 @@ fi
 
 if [ "$tls_profile" = direct-v1 ]; then
     # Laravel's unprivileged exact-dotenv and origin/port checks have passed.
-    authority="$(sed -n 's/^APP_URL=https:\/\///p' "$root/.env")"
+    authority="$(sed -n 's/^APP_URL=https:\/\///p' "$dotenv")"
     host=${authority%%:*}
     case "$authority" in ''|*[!a-z0-9.:-]*) fail 'invalid HTTPS authority' ;; esac
     case "$host" in
