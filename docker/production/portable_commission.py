@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Operator-side commissioning for the reviewed, loopback-only Managed profile.
+"""Operator-side commissioning for the reviewed, loopback-ingress portable profiles.
 
 Run from the trusted release on the Docker host. Never expose this CLI or
 Docker authority to the web application. Plans are input, not authorization.
@@ -22,7 +22,13 @@ from publisher.publish import Refused as EnrollmentRefused
 
 BASE = "compose.portable.yaml"
 OVERLAY = "compose.portable-managed.yaml"
+NATIVE = "compose.portable-native.yaml"
 APPROVAL = "managed-loopback-v1"
+APPROVALS = {
+    (True, False): APPROVAL,
+    (False, True): "native-loopback-v1",
+    (True, True): "managed-native-loopback-v1",
+}
 BASE_SERVICES = {"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"}
 ROLES = ("app", "horizon", "scheduler", "sftp", "coordinator")
 SETUP = {"managed-storage-init", "managed-config-init"}
@@ -76,8 +82,11 @@ def validate_plan(raw):
               "average_backup_kib": 102400, "retention_days": 3650}
     keys(w, (*limits, "storage", "backup_modes", "notification_channels"))
     demand(all(integer(w[k], 1, high) for k, high in limits.items()), "invalid workload")
-    demand(w["storage"] == "named_volume" and w["backup_modes"] == ["managed_sftp"]
-           and w["notification_channels"] == [], "profile not yet supported; choose Managed SFTP only, named volume, no notifications")
+    modes = w["backup_modes"]
+    demand(w["storage"] == "named_volume" and type(modes) is list
+           and 1 <= len(modes) <= 2 and all(m in ("native", "managed_sftp") for m in modes)
+           and len(set(modes)) == len(modes) and w["notification_channels"] == [],
+           "profile not yet supported; choose native and/or Managed SFTP, named volume, no notifications")
     r = plan["resources"]
     flags = ("cpu_quota_observed", "memory_limit_observed")
     numbers = ("cpu_affinity_millicores", "cpu_quota_millicores", "cpu_visible_ceiling_millicores",
@@ -101,11 +110,11 @@ def validate_plan(raw):
     return w
 
 
-def environment():
+def environment(managed=True):
     # Ignore ambient Compose file/profile/project overrides and implicit .env.
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
     demand(env.get("RCONFIG_PORTABLE_LAB_APPROVAL") == "loopback-only-v1", "reviewed portable lab not selected")
-    for name in IMAGE_VARS:
+    for name in IMAGE_VARS if managed else IMAGE_VARS[:-1]:
         value = env.get(name, "")
         demand(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_@-]{0,255}", value), "missing or invalid reviewed image reference")
     env["RCONFIG_PORTABLE_MANAGED_APPROVAL"] = APPROVAL
@@ -128,17 +137,20 @@ class Stack:
         demand(result.returncode == 0, stage + " refused")
         return result.stdout
 
-    def compose(self, args, stage, managed=False, **kwargs):
-        return self.command((self.managed if managed else self.prefix) + args, stage, **kwargs)
+    def compose(self, args, stage, managed=False, native=False, **kwargs):
+        prefix = self.managed if managed else self.prefix
+        if native:
+            prefix = prefix + ["-f", str(ROOT / NATIVE)]
+        return self.command(prefix + args, stage, **kwargs)
 
     def decode(self, args, stage):
         return json.loads(self.command(args, stage))
 
-    def hashes(self, managed=False):
+    def hashes(self, managed=False, native=False):
         result = {}
         # Both Compose v2 and v5 use a string flag; "*" explicitly means
         # all active services. Pass it as one argument without shell expansion.
-        for line in self.compose(["config", "--hash=*"], "Compose config hash", managed).decode().splitlines():
+        for line in self.compose(["config", "--hash=*"], "Compose config hash", managed, native).decode().splitlines():
             parts = line.split()
             demand(len(parts) == 2, "invalid Compose config hash output")
             name, digest = parts
@@ -146,14 +158,30 @@ class Stack:
             result[name] = digest
         return result
 
-    def config(self, managed=False):
+    def config(self, managed=False, native=False):
         args = (["--profile", "managed-setup"] if managed else []) + ["config", "--format", "json"]
-        config = json.loads(self.compose(args, "Compose config", managed))
+        config = json.loads(self.compose(args, "Compose config", managed, native))
         services = config["services"]
         expected = BASE_SERVICES | set(ROLES) | SETUP if managed else BASE_SERVICES
         demand(set(services) == expected, "unexpected Compose services")
-        demand(config["name"] == self.project and config["networks"]["backend"]["internal"] is True, "unexpected Compose project or network")
+        networks = {"backend": True, "ingress": False}
+        if native:
+            networks["device_egress"] = False
+        demand(config["name"] == self.project and set(config["networks"]) == set(networks),
+               "unexpected Compose project or networks")
+        for name, internal in networks.items():
+            n = config["networks"][name]
+            demand(n.get("internal", False) is internal and n.get("driver") == "bridge"
+                   and n.get("name") == self.project + "_" + name and not n.get("external"),
+                   "unexpected network definition")
         for name, service in services.items():
+            expected_networks = (set() if name == "init" or name in SETUP else
+                                 {"backend", "ingress"} if name == "app" else
+                                 {"ingress"} if name == "sftp" else
+                                 {"backend", "device_egress"} if name == "horizon" and native else {"backend"})
+            demand(set(service.get("networks", {})) == expected_networks, "unexpected service networks")
+            if name == "horizon" and native:
+                demand(service["networks"]["device_egress"].get("gw_priority") == 1, "unexpected native gateway priority")
             demand(not service.get("privileged") and service.get("pull_policy") == "never", "unexpected service privileges or pull policy")
             demand(all(v["type"] == "volume" or
                        (name == "redis" and v["type"] == "bind" and v["read_only"]
@@ -190,6 +218,25 @@ class Stack:
                    and labels.get("com.docker.compose.project") == self.project
                    and labels.get("com.docker.compose.volume") == logical, "foreign or incompatible Compose volume")
 
+    def networks(self, config, required, horizon=None):
+        names = set(self.command(["docker", "network", "ls", "--format", "{{.Name}}"],
+                                 "list networks").decode().splitlines())
+        for logical, network in config["networks"].items():
+            name = network["name"]
+            if name not in names:
+                demand(logical not in required, "missing existing Compose network")
+                continue
+            info = self.decode(["docker", "network", "inspect", name], "network identity")
+            demand(len(info) == 1, "ambiguous network identity")
+            info = info[0]
+            labels = info.get("Labels") or {}
+            demand(info["Driver"] == "bridge" and info["Internal"] is network.get("internal", False)
+                   and labels.get("com.docker.compose.project") == self.project
+                   and labels.get("com.docker.compose.network") == logical, "foreign or incompatible Compose network")
+            if logical == "device_egress" and horizon is not None:
+                demand(set(info.get("Containers") or {}) == ({horizon} if horizon else set()),
+                       "unexpected native network endpoints")
+
     def snapshot(self, config, images, hashes, managed=False):
         ids = self.command(["docker", "ps", "-aq", "--filter",
                             "label=com.docker.compose.project=" + self.project], "list project").decode().splitlines()
@@ -210,6 +257,9 @@ class Stack:
                 demand(row["State"]["Status"] == "exited" and row["State"]["ExitCode"] == 0, "bootstrap incomplete")
             else:
                 demand(row["State"]["Status"] == "running" and row["State"]["Health"]["Status"] == "healthy", "project service not healthy")
+                expected_networks = {config["networks"][n]["name"] for n in config["services"][service].get("networks", {})}
+                demand(set(row["NetworkSettings"]["Networks"]) == expected_networks,
+                       "existing service networks differ: " + service)
             actual = {v["Destination"]: v for v in row["Mounts"]}
             for mount in config["services"][service].get("volumes", []):
                 v = actual[mount["target"]]
@@ -246,44 +296,97 @@ echo "RULES_OK\n";
                               "inactive enrolled rules", data=json.dumps(pairs).encode())
         demand(result == b"RULES_OK\n", "enrolled rules not confirmed")
 
-    def commission(self, policy, raw, apply):
-        base, managed = self.config(), self.config(True)
-        base_images, managed_images = self.images(base), self.images(managed)
-        base_hashes, managed_hashes = self.hashes(), self.hashes(True)
-        demand(BASE_SERVICES <= set(base_hashes) and BASE_SERVICES | set(ROLES) <= set(managed_hashes), "incomplete config hashes")
-        self.volumes(managed, set(base["volumes"]))
-        # A repeat with an exactly healthy Managed stack verifies the sealed
-        # enrollment but does not recreate running services. Partial runtime
-        # transitions are refused for reviewed recovery, never reset.
-        try:
-            before = self.snapshot(base, base_images, base_hashes)
-            already = False
-        except Refused as dormant_error:
+    def check_native_work(self, horizon):
+        # Do not recreate a worker with active user schedules or queued/reserved
+        # native jobs. The operator must also avoid concurrent manual dispatch.
+        php = r'''
+require "vendor/autoload.php";
+Illuminate\Support\Env::disablePutenv();
+$a = require "bootstrap/app.php";
+$a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+if (Illuminate\Support\Facades\DB::table("tasks")->where("is_system", 0)->where("is_paused", 0)->exists()) exit(1);
+$seen = [];
+foreach (config("horizon.environments.production", []) as $supervisor) {
+    foreach ($supervisor["queue"] as $queue) {
+        $seen[] = $queue;
+        if ($queue !== "ExternalBackupChecks"
+            && Illuminate\Support\Facades\Queue::connection($supervisor["connection"])->size($queue) !== 0) exit(1);
+    }
+}
+if (array_diff(["TaskDownloadQueue", "ManualDownloadQueue", "TaskSnippetQueue"], $seen)) exit(1);
+echo "NATIVE_IDLE\n";
+'''
+        result = self.command(["docker", "exec", "--user", "1000:33", horizon, "php", "-r", php],
+                              "inactive user tasks and drained native queues")
+        demand(result == b"NATIVE_IDLE\n", "native work not quiescent")
+
+    def commission(self, policy, raw, apply, target_managed=True, target_native=False):
+        target = (target_managed, target_native)
+        demand(target in APPROVALS, "unsupported target profile")
+        # Only additive transitions are allowed. Match the exact current
+        # configuration against the target or one of its supported subsets.
+        profiles = [(False, False)]
+        if target_managed:
+            profiles.append((True, False))
+        if target_native:
+            profiles.append((False, True))
+        if target == (True, True):
+            profiles.append(target)
+        states = {}
+        for profile in profiles:
+            cfg = self.config(*profile)
+            images, hashes = self.images(cfg), self.hashes(*profile)
+            required = BASE_SERVICES | (set(ROLES) if profile[0] else set())
+            demand(required <= set(hashes), "incomplete config hashes")
+            states[profile] = (cfg, images, hashes)
+        cfg, images, hashes = states[target]
+        base = states[(False, False)][0]
+        self.volumes(cfg, set(base["volumes"]))
+        self.networks(cfg, set(base["networks"]))
+        errors = []
+        for current in profiles:
             try:
-                before = self.snapshot(managed, managed_images, managed_hashes, True)
-            except Refused as managed_error:
-                raise Refused("dormant: " + str(dormant_error) + "; managed: " + str(managed_error)) from None
-            already = True
+                before = self.snapshot(*states[current], current[0])
+                break
+            except Refused as exc:
+                errors.append(str(exc))
+        else:
+            raise Refused("no matching additive source profile: " + "; ".join(errors))
+        self.networks(cfg, set(states[current][0]["networks"]),
+                      before["horizon"] if current[1] else "")
         self.check_rules(policy, before["horizon"])
+        if target_native and current != target:
+            self.check_native_work(before["horizon"])
         print("PORTABLE_COMMISSION_CHECK=PASS", flush=True)
         if not apply:
             return
-        self.compose(["run", "--rm", "--no-deps", "-T", "managed-storage-init", "init"],
-                     "sealed Managed storage initialization", True, data=raw, timeout=180)
-        self.compose(["run", "--rm", "--no-deps", "-T", "managed-config-init"],
-                     "sealed Managed config initialization", True, timeout=180)
-        demand(self.images(managed) == managed_images, "image identity changed")
-        if not already:
-            demand(self.snapshot(base, base_images, base_hashes) == before, "project changed during setup")
-            self.compose(["up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180", *ROLES],
-                         "Managed service startup", True, timeout=420)
-        after = self.snapshot(managed, managed_images, managed_hashes, True)
-        demand(all(before[name] == after[name] for name in ("init", "bootstrap", "db", "redis")),
-               "infrastructure unexpectedly recreated")
-        if already:
-            demand(before == after, "repeat apply unexpectedly recreated service")
+
+        if target_managed:
+            # Even a repeat verifies the sealed policy, without creating or
+            # recreating any healthy runtime containers.
+            self.compose(["run", "--rm", "--no-deps", "-T", "managed-storage-init", "init"],
+                         "sealed Managed storage initialization", *target, data=raw, timeout=180)
+            self.compose(["run", "--rm", "--no-deps", "-T", "managed-config-init"],
+                         "sealed Managed config initialization", *target, timeout=180)
+        demand(self.images(cfg) == images, "image identity changed")
+        if current != target:
+            demand(self.snapshot(*states[current], current[0]) == before, "project changed during setup")
+            self.networks(cfg, set(states[current][0]["networks"]),
+                          before["horizon"] if current[1] else "")
+            self.check_rules(policy, before["horizon"])
+            if target_native:
+                self.check_native_work(before["horizon"])
+            recreate = ROLES if target_managed and not current[0] else ("horizon",)
+            self.compose(["up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180", *recreate],
+                         "portable service startup", *target, timeout=420)
+        else:
+            recreate = ()
+        after = self.snapshot(cfg, images, hashes, target_managed)
+        demand(all(before[name] == after[name] for name in before if name not in recreate),
+               "unrelated service unexpectedly recreated")
         self.check_rules(policy, after["horizon"])
-        self.volumes(managed, set(managed["volumes"]))
+        self.volumes(cfg, set(cfg["volumes"]))
+        self.networks(cfg, set(cfg["networks"]), after["horizon"] if target_native else None)
         print("PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)")
 
 
@@ -291,19 +394,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--enrollment", type=Path, required=True)
+    parser.add_argument("--enrollment", type=Path, help="required only for Managed SFTP")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="read-only preflight (default)")
-    mode.add_argument("--apply", action="store_true", help="initialize Managed volumes and start reviewed lab services")
-    parser.add_argument("--approval", choices=[APPROVAL])
+    mode.add_argument("--apply", action="store_true", help="commission selected reviewed lab profile")
+    parser.add_argument("--approval", choices=list(APPROVALS.values()))
     args = parser.parse_args()
     try:
-        demand(not args.apply or args.approval == APPROVAL, "explicit Managed lab approval required")
         w = validate_plan(read_file(args.plan, PLAN_LIMIT))
-        raw = read_file(args.enrollment, MAX_INPUT)
-        policy = parse_enrollment(raw)
+        managed = "managed_sftp" in w["backup_modes"]
+        native = "native" in w["backup_modes"]
+        demand(not args.apply or args.approval == APPROVALS[(managed, native)], "explicit selected-profile lab approval required")
+        demand((args.enrollment is not None) == managed, "enrollment required only for Managed SFTP")
+        raw = read_file(args.enrollment, MAX_INPUT) if managed else None
+        policy = parse_enrollment(raw) if managed else {"devices": []}
         demand(len(policy["devices"]) <= w["devices"], "enrollment exceeds planned device count")
-        Stack(args.project, environment()).commission(policy, raw, args.apply)
+        Stack(args.project, environment(managed)).commission(policy, raw, args.apply, managed, native)
     except Refused as exc:
         print("PORTABLE_COMMISSION=REFUSED: " + str(exc), file=sys.stderr)
         return 1

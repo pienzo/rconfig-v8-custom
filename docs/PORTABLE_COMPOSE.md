@@ -475,7 +475,7 @@ preservation of the sealed configuration and DB fingerprint. Hosted
 execution is pending.
 
 
-## Operator commissioning bridge — Managed-only candidate (#440)
+## Operator commissioning bridge — Managed profile (#440, accepted in #441)
 
 The authenticated wizard was accepted in PR #439 (actual hosted HTTPS
 plan export and Managed receipt/recreation). On the reviewed Docker host
@@ -507,9 +507,9 @@ Do not run concurrent Compose or rule changes during commissioning.
 The operator is already trusted with Docker; the web app receives no
 Docker socket, host path or execution authority.
 
-This slice accepts **named volume + Managed SFTP only + no notification
-channels** and explicitly refuses other selections; do not silently
-discard desired modes. Approval still authorizes a loopback-only lab.
+The initial accepted slice supports **named volume + Managed SFTP + no
+notification channels**; the additive native profile candidate below
+extends this without silently discarding desired modes. Approval still authorizes a loopback-only lab.
 Apply delegates to the existing storage and config init, then starts the
 five Managed runtime roles through Compose. It never recreates
 DB/Redis/bootstrap/init, formats storage, adds host users, edits systemd,
@@ -528,6 +528,59 @@ authenticated planner, checks non-mutating refusal of unsupported plan,
 absent project and missing approval, invokes this CLI, verifies repeated
 apply leaves container/volume identities unchanged, then exercises the
 existing scheduler→SFTP→Horizon receipt and recreation checks. Local unit
-tests use mocked Docker calls; actual Compose behavior awaits hosted CI.
-The other portable modes, directory option, real TLS, onboarding of
-senders and external provider acceptance remain release gates.
+tests use mocked Docker calls; PR #441 also passed actual hosted Compose
+and real Managed receipt/recreation. The other portable modes, directory
+option, real TLS, onboarding of senders and external provider acceptance
+remain release gates.
+
+## Native Core backups alongside Managed SFTP — candidate (#442)
+
+Choose Native only, Managed SFTP only, or both in the authenticated
+wizard, with ordinary named volumes and no notification channels for
+this commissioning slice. Native-only requires no sender enrollment or
+SFTP image. Apply only from the same reviewed release and existing
+bootstrapped project. Before any profile transition, pause user tasks
+and let native queues drain; do not dispatch work or run another Compose
+command concurrently.
+
+```sh
+# Native-only wizard plan, no sender policy.
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT --plan native-plan.json --check
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT --plan native-plan.json \
+  --apply --approval native-loopback-v1
+
+# Native + Managed wizard plan, using the existing sealed enrollment.
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT --plan combined-plan.json \
+  --enrollment enrollment.json --check
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT --plan combined-plan.json \
+  --enrollment enrollment.json --apply --approval managed-native-loopback-v1
+```
+
+This opt-in overlay (`compose.portable-native.yaml`) adds only a routed
+`device_egress` bridge with explicit gateway priority to Horizon. All
+Horizon workers share the route; this is **not** per-device firewall
+isolation. Access policy is the operator's network decision. No other
+container joins that bridge, no new host ports are published, and ingress
+is still loopback only. Native uses stock Core download jobs and ordinary
+storage; no host accounts, filesystem format, device mount or systemd.
+The managed profile retains its sealed configuration and read-only
+publication subpath. Adding native to Managed recreates only Horizon;
+adding Managed to native initializes the existing Managed volumes and
+recreates/starts the five Managed roles. DB, Redis, bootstrap and init
+retain their identities. Repeat of the same healthy profile has no
+container recreation. Removal of a previously applied mode, unknown
+runtime configuration or partial transitions are refused. Preserve the
+selected overlays for all later Compose operations; never strip them
+or delete volumes to recover.
+
+CI must validate both normalized Compose combinations and unchanged
+non-Horizon service hashes, real native-only commissioning and repeat,
+then native+Managed commissioning, a real Core SSH job and exact,
+unchanged Managed history and receipt. Local tests are not a substitute
+for these hosted tests or independent deployment acceptance. Local
+Presence, existing-directory storage, notification channel commissioning
+and real TLS remain release work; no production authorization is implied.

@@ -11,6 +11,7 @@ export RCONFIG_HTTPS_PORT=28443
 export RCONFIG_TIMEZONE=Europe/Rome
 origin="https://127.0.0.1:$RCONFIG_HTTPS_PORT"
 dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "$@"; }
+nc() { dc -f compose.portable-native.yaml "$@"; }
 for kind in container volume network; do
     test -z "$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")"
 done
@@ -21,7 +22,7 @@ done
 fixture="$(mktemp -d)"
 chmod 700 "$fixture"
 cleanup() {
-    dc down --volumes --timeout 120 >/dev/null 2>&1 || true
+    nc down --volumes --timeout 120 >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
 }
 trap cleanup EXIT
@@ -139,10 +140,42 @@ assert plan["recommendation"]["selected_storage_requires_separate_check"] is Tru
 PYPLAN
 # Export the specific supported profile from the actual authenticated planner.
 test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d '{"devices":1,"backups_per_device_per_day":1,"average_backup_kib":256,"retention_days":90,"storage":"named_volume","backup_modes":["managed_sftp"],"notification_channels":[]}' -o "$fixture/managed-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
+# Other supported selections must also come from the authenticated wizard.
+for selection in native combined; do
+    modes='["native"]'
+    if [ "$selection" = combined ]; then modes='["native","managed_sftp"]'; fi
+    test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d "{\"devices\":2,\"backups_per_device_per_day\":1,\"average_backup_kib\":256,\"retention_days\":90,\"storage\":\"named_volume\",\"backup_modes\":$modes,\"notification_channels\":[]}" -o "$fixture/$selection-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
+done
 test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
 echo "PORTABLE_SETUP_GUIDED_PLAN=PASS"
-dc down --timeout 120
+# Native-only on the initial stack: no enrollment, no SFTP image requirement.
+native_commission() {
+    env -u RCONFIG_SFTP_IMAGE python3 -B docker/production/portable_commission.py \
+        --project "$project" --plan "$fixture/native-plan.json" "$@"
+}
+identity() {
+    docker ps -aq --filter "label=com.docker.compose.project=$project" | sort
+    docker volume ls -q --filter "label=com.docker.compose.project=$project" | sort
+    docker network ls -q --filter "label=com.docker.compose.project=$project" | sort
+}
+original="$(identity)"
+native_commission --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
+if native_commission --apply --approval managed-loopback-v1; then exit 1; fi
+test "$original" = "$(identity)"
+native_commission --apply --approval native-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' "${project}_device_egress")" = "false 1"
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' "${project}_backend")" = "true 5"
+test -z "$(docker port "$(nc ps -q horizon)")"
+test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=sftp")"
+test "$before" = "$(fingerprints)"
+test "$db_before" = "$(dbfingerprint)"
+native_identity="$(identity)"
+native_commission --apply --approval native-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$native_identity" = "$(identity)"
+echo 'PORTABLE_NATIVE_ONLY_COMMISSION_REPEAT=PASS'
+# Disposable test recreation (not a commissioning downgrade). Retain volumes.
+nc down --timeout 120
 start
 dc logs --no-color init | grep -q 'PORTABLE_INIT=EXISTING'
 dc logs --no-color bootstrap | grep -q 'PRODUCTION_ROLE_PREFLIGHT=PASS'
@@ -151,4 +184,4 @@ test "$db_before" = "$(dbfingerprint)"
 test "$(web -o /dev/null -w '%{http_code}' "$origin/login")" = 200
 echo "PORTABLE_FIRST_INSTALL_AND_RECREATE=PASS"
 # Keep the already bootstrapped disposable project for actual Managed receipt.
-bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json"
+bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json" "$fixture/combined-plan.json"

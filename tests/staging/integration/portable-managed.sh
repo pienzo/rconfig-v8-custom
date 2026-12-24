@@ -4,10 +4,11 @@
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
-test "$#" = 3
+test "$#" = 4
 project="$1"
 plan="$2"
 unsupported_plan="$3"
+combined_plan="$4"
 test "$project" = "rconfig-portable-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export RCONFIG_PORTABLE_MANAGED_APPROVAL=managed-loopback-v1
 export RCONFIG_SFTP_PORT=22222
@@ -18,8 +19,14 @@ chmod 700 "$fixture"
 umask 077
 dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "$@"; }
 mc() { dc -f compose.portable-managed.yaml "$@"; }
+nc() { mc -f compose.portable-native.yaml "$@"; }
+server_pid=
 cleanup() {
-    mc down --volumes --timeout 120 >/dev/null 2>&1 || true
+    if [ -n "$server_pid" ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+    nc down --volumes --timeout 120 >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
 }
 trap cleanup EXIT
@@ -75,6 +82,7 @@ commission() {
 identity() {
     docker ps -aq --filter "label=com.docker.compose.project=$project" | sort
     docker volume ls -q --filter "label=com.docker.compose.project=$project" | sort
+    docker network ls -q --filter "label=com.docker.compose.project=$project" | sort
 }
 before_apply="$(identity)"
 commission --plan "$plan" --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
@@ -151,3 +159,66 @@ mc up -d --no-deps --force-recreate --wait --wait-timeout 180 sftp coordinator h
 printf 'pwd\nbye\n' | client
 test "$proof" = "$(mc exec -T horizon php -r "$phpcode" verify)"
 echo 'PORTABLE_MANAGED_REAL_APP_RECEIPT_AND_RECREATE=PASS'
+
+# Add only the routed worker endpoint to the accepted Managed installation.
+# All of the existing Managed data, rules, keys and receipt must survive.
+previous="$(identity)"
+commission --plan "$combined_plan" --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
+test "$previous" = "$(identity)"
+commission --plan "$combined_plan" --apply --approval managed-native-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$proof" = "$(nc exec -T horizon php -r "$phpcode" verify)"
+combined_identity="$(identity)"
+commission --plan "$combined_plan" --apply --approval managed-native-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+if commission --plan "$plan" --apply --approval managed-loopback-v1; then exit 1; fi
+test "$combined_identity" = "$(identity)"
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' "${project}_device_egress")" = 'false 1'
+test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' "${project}_backend")" = 'true 6'
+cid="$(nc ps -q horizon)"
+test "$(docker inspect -f '{{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}' "$cid")" = 'healthy true 1000:33'
+test -z "$(docker port "$cid")"
+gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "${project}_device_egress")"
+source="$(docker inspect -f "{{(index .NetworkSettings.Networks \"${project}_device_egress\").IPAddress}}" "$cid")"
+docker exec "$cid" php -r '
+$gateway = strtoupper(bin2hex(strrev(inet_pton($argv[1]))));
+foreach (file("/proc/net/route") as $line) {
+    $fields = preg_split("/\s+/", trim($line));
+    if (($fields[1] ?? "") === "00000000" && ($fields[2] ?? "") === $gateway) exit(0);
+}
+exit(1);
+' "$gateway"
+echo 'PORTABLE_NATIVE_WORKER_ROUTE=PASS'
+# Reuse the previously reviewed one-command synthetic SSH device and native
+# Core job fixture. No extra product dependencies or external network target.
+if ! /usr/bin/python3 -c 'import paramiko' >/dev/null 2>&1; then
+    sudo apt-get -qq update
+    sudo apt-get -qq install --no-install-recommends -y python3-paramiko
+fi
+native_php="$(tail -n +2 tests/staging/integration/production-native.php)"
+worker() { docker exec -i --user 1000:33 "$cid" php -r "$native_php" -- "$@"; }
+ledger="$(worker ledger)"
+test "${#ledger}" = 64
+/usr/bin/python3 tests/staging/integration/production-native-ssh.py "$gateway" "$source" "$fixture" &
+server_pid=$!
+for ((i=0;i<60;i++)); do
+    if test -f "$fixture/connection.json"; then break; fi
+    kill -0 "$server_pid"
+    sleep 1
+done
+test -f "$fixture/connection.json"
+batch="$(worker seed <"$fixture/connection.json")"
+[[ "$batch" =~ ^[0-9a-f-]{36}$ ]]
+rm -- "$fixture/connection.json"
+for ((i=0;i<75;i++)); do
+    status=0
+    worker verify "$batch" || status=$?
+    if [ "$status" = 0 ]; then break; fi
+    test "$status" = 10
+    sleep 2
+done
+test "$status" = 0
+wait "$server_pid"
+server_pid=
+test "$(worker ledger)" = "$ledger"
+test "$proof" = "$(nc exec -T horizon php -r "$phpcode" verify)"
+printf 'pwd\nbye\n' | client
+echo 'PORTABLE_NATIVE_AND_MANAGED_CORE_BACKUP=PASS'
