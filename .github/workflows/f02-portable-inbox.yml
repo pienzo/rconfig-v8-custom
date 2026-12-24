@@ -12,11 +12,12 @@ permissions:
 
 jobs:
   portable-inbox:
-    name: Ordinary filesystem admission limits (no Docker build)
+    name: Portable authenticated SFTP and ordinary filesystem limits
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - run: PYTHONPATH=tools/f02 python3 -B -m unittest discover -s tools/f02/portable -p 'test_*.py' -v
+      - run: docker build --platform linux/amd64 --target ci --file tools/f02/portable/Dockerfile --tag f02-portable-ci:local tools/f02
+      - run: docker run --rm --network none --pids-limit 128 --memory 512m --entrypoint /bin/bash f02-portable-ci:local /opt/f02/portable/test_authenticated.sh
