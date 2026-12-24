@@ -136,8 +136,12 @@ class Stack:
 
     def hashes(self, managed=False):
         result = {}
-        for line in self.compose(["config", "--hash"], "Compose config hash", managed).decode().splitlines():
-            name, digest = line.split()
+        # Both Compose v2 and v5 use a string flag; "*" explicitly means
+        # all active services. Pass it as one argument without shell expansion.
+        for line in self.compose(["config", "--hash=*"], "Compose config hash", managed).decode().splitlines():
+            parts = line.split()
+            demand(len(parts) == 2, "invalid Compose config hash output")
+            name, digest = parts
             demand(name not in result and re.fullmatch(r"[0-9a-f]{64}", digest), "invalid Compose config hash")
             result[name] = digest
         return result
@@ -199,8 +203,9 @@ class Stack:
             demand(labels.get("com.docker.compose.project") == self.project and service in expected
                    and service not in found and labels.get("com.docker.compose.oneoff", "").lower() == "false",
                    "unexpected or duplicate project container")
-            demand(row["Image"] == images[service] and labels.get("com.docker.compose.config-hash") == hashes[service],
-                   "running project does not match the reviewed Compose config/images")
+            demand(row["Image"] == images[service], "local image identity differs: " + service)
+            demand(labels.get("com.docker.compose.config-hash") == hashes[service],
+                   "Compose config hash differs: " + service)
             if service in ("init", "bootstrap"):
                 demand(row["State"]["Status"] == "exited" and row["State"]["ExitCode"] == 0, "bootstrap incomplete")
             else:
@@ -253,8 +258,11 @@ echo "RULES_OK\n";
         try:
             before = self.snapshot(base, base_images, base_hashes)
             already = False
-        except Refused:
-            before = self.snapshot(managed, managed_images, managed_hashes, True)
+        except Refused as dormant_error:
+            try:
+                before = self.snapshot(managed, managed_images, managed_hashes, True)
+            except Refused as managed_error:
+                raise Refused("dormant: " + str(dormant_error) + "; managed: " + str(managed_error)) from None
             already = True
         self.check_rules(policy, before["horizon"])
         print("PORTABLE_COMMISSION_CHECK=PASS", flush=True)

@@ -60,6 +60,26 @@ jobs:
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
+      - name: Validate actual portable Compose hash CLI before image build
+        shell: bash
+        env:
+          RCONFIG_INIT_IMAGE: rconfig-custom-ci:portable-init
+          RCONFIG_SFTP_IMAGE: rconfig-custom-ci:portable-sftp
+          RCONFIG_PORTABLE_LAB_APPROVAL: loopback-only-v1
+          RCONFIG_PORTABLE_MANAGED_APPROVAL: managed-loopback-v1
+        run: |
+          set -euo pipefail
+          docker compose version
+          PYTHONPATH=docker/production python3 -B - <<'PYHASH'
+          import portable_commission as pc
+          stack = pc.Stack("rconfig-portable-hash-ci", pc.environment())
+          base = stack.config()
+          managed = stack.config(True)
+          assert set(stack.hashes()) == pc.BASE_SERVICES == set(base["services"])
+          assert set(stack.hashes(True)) == pc.BASE_SERVICES | set(pc.ROLES)
+          assert set(managed["services"]) == pc.BASE_SERVICES | set(pc.ROLES) | pc.SETUP
+          print("PORTABLE_COMMISSION_COMPOSE_HASH_CLI=PASS")
+          PYHASH
       - name: Validate protected config derivation before build
         shell: bash
         run: |

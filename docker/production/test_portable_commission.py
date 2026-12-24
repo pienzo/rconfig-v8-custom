@@ -97,6 +97,26 @@ class PlanTests(unittest.TestCase):
         stack.assert_not_called()
 
 
+class HashTests(unittest.TestCase):
+    def test_explicit_all_services_hash_argument_and_parsing(self):
+        stack = pc.Stack("synthetic", {})
+        raw = ("app " + "a" * 64 + "\nscheduler " + "b" * 64 + "\n").encode()
+        with patch.object(stack, "compose", return_value=raw) as cmd:
+            self.assertEqual(stack.hashes(), {"app": "a" * 64, "scheduler": "b" * 64})
+            self.assertEqual(stack.hashes(True), {"app": "a" * 64, "scheduler": "b" * 64})
+            self.assertEqual(cmd.call_count, 2)
+            self.assertEqual(cmd.call_args_list[0].args, (["config", "--hash=*"], "Compose config hash", False))
+            self.assertEqual(cmd.call_args_list[1].args, (["config", "--hash=*"], "Compose config hash", True))
+
+    def test_invalid_or_duplicate_hash_output_refused(self):
+        stack = pc.Stack("synthetic", {})
+        valid = ("app " + "a" * 64 + "\n").encode()
+        for raw in (b"app\n", b"app invalid\n", valid + valid, valid + b"bad extra line\n"):
+            with self.subTest(raw=raw), patch.object(stack, "compose", return_value=raw):
+                with self.assertRaises(pc.Refused):
+                    stack.hashes()
+
+
 class SequenceTests(unittest.TestCase):
     def setUp(self):
         self.stack = pc.Stack("synthetic", {})
