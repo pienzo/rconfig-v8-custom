@@ -137,6 +137,8 @@ assert plan["recommendation"]["estimated_payload_mib"]==270
 assert plan["recommendation"]["suggested_backup_space_mib"]==5660
 assert plan["recommendation"]["selected_storage_requires_separate_check"] is True
 PYPLAN
+# Export the specific supported profile from the actual authenticated planner.
+test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d '{"devices":1,"backups_per_device_per_day":1,"average_backup_kib":256,"retention_days":90,"storage":"named_volume","backup_modes":["managed_sftp"],"notification_channels":[]}' -o "$fixture/managed-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
 test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
 echo "PORTABLE_SETUP_GUIDED_PLAN=PASS"
@@ -149,4 +151,4 @@ test "$db_before" = "$(dbfingerprint)"
 test "$(web -o /dev/null -w '%{http_code}' "$origin/login")" = 200
 echo "PORTABLE_FIRST_INSTALL_AND_RECREATE=PASS"
 # Keep the already bootstrapped disposable project for actual Managed receipt.
-bash tests/staging/integration/portable-managed.sh "$project"
+bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json"
