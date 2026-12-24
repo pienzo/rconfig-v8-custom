@@ -320,3 +320,49 @@ recreation with the same secrets, DB ledger and admin hash. This does not
 yet exercise portable Managed SFTP against live Laravel, alternative
 storage, resource sizing, or notifications; the complete release is not
 approved until these are integrated and independently accepted.
+
+## Portable Managed offline layout provisioner (#434)
+
+The candidate SFTP image includes `python3 -B -m portable.provision`.
+This is an offline, root-only **container** initializer, not an installer
+for the Docker host. It accepts a bounded JSON enrollment on stdin, version
+1 with `budget` (the existing aggregate budget contract) and `devices`
+(each exact device, rule, filename template, canonical comment-free
+Ed25519 public key, and existing per-sender Limits). Duplicate devices,
+rules, keys, unsupported templates, inconsistent caps or missing reserve
+are refused. This is a fixed enrollment for the candidate; adding,
+removing or rotating devices requires an explicit later lifecycle, not
+re-running init with altered inputs.
+
+Two distinct empty protected volume roots are required:
+`/var/lib/rconfig-f02` (quarantine, grant and claim ledger, publisher
+private key, published files and approvals) and `/run/rconfig-f02`
+(transport host key, authorized sender keys, per-UID policy and seal).
+Use new named volumes or purpose-created empty root-owned directories;
+no formatting, host accounts, kernel quotas, privileged container or
+host SSH changes. The initializer generates keys once and creates the
+publisher and sender layout with numeric identities (publisher 60000,
+senders 20000 onward assigned by sorted device ID); `accounts` creates
+the corresponding identities in the disposable service container, not
+on the host. It refuses collisions. The initializer has no listener
+and never creates device approval markers.
+
+`init` writes a durable attempt fence, then protected records and key
+material; only after completion does it write a protected identity seal.
+Repeated `init` with the exact canonical enrollment verifies rather
+than overwrites. Changed enrollment, missing/modified keys or protected
+records, changed layout permissions or an interrupted init fail closed.
+Recovery requires an explicit operator decision, not automatic cleanup.
+`verify` does the same read-only verification of the original layout.
+`accounts` verifies the sealed transport configuration before creating
+container-local identities. The actual publisher budget still verifies
+the runtime inventory and locks; init does not certify backup contents.
+
+Hosted disposable CI now builds the SFTP/managed layout using this same
+initializer and verifies interruption refusal, stable key identity,
+tamper/change refusal, no implicit approval, actual key authentication,
+wrong-device rejection and signed-publication recovery with synthetic
+Artisan. This does not yet provision the live Laravel environment, wire
+the coordinator/reader mounts or enable the actual runtime. Compose
+must still isolate the reader and transport mounts from publisher key
+material and incorporate the enrollment into the authenticated wizard.

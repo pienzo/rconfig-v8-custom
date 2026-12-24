@@ -14,9 +14,9 @@ import subprocess
 import sys
 import time
 
-from portable.budget import Budget, publisher_lock
+from portable.budget import publisher_lock
 from portable.coordinator import tick
-from portable.sender_binding import BINDINGS, root_directory
+from portable.sender_binding import BINDINGS
 from publisher.publish import Refused, root_fd
 
 ROOT = Path("/var/lib/rconfig-f02")
@@ -30,12 +30,6 @@ def insist(value):
 
 def write(path, value, mode=0o600, uid=0, gid=0):
     path.write_text(json.dumps(value, separators=(",", ":")) if isinstance(value, dict) else value)
-    os.chown(path, uid, gid)
-    path.chmod(mode)
-
-
-def directory(path, mode, uid=0, gid=0):
-    path.mkdir()
     os.chown(path, uid, gid)
     path.chmod(mode)
 
@@ -60,46 +54,15 @@ def refuses(fn):
 
 def init():
     insist(Path("/.dockerenv").is_file() and os.geteuid() == 0
-           and (WORK / "known_hosts").is_file() and not (ROOT / "grants").exists())
-    subprocess.run(["groupadd", "-g", "12010", "f02-publisher"], check=True)
-    subprocess.run(["useradd", "-M", "-d", "/nonexistent", "-s", "/usr/sbin/nologin",
-                    "-u", "12010", "-g", "12010", "f02-publisher"], check=True)
-    directory(ROOT / "grants", 0o750, 0, 12010)
-    directory(ROOT / "claims", 0o700, 12010, 12010)
-    directory(ROOT / "published", 0o750, 0, 33)
-    directory(ROOT / "portable-enabled", 0o700)
+           and (WORK / "known_hosts").is_file() and (ROOT / "portable-ready-v1").is_file())
+    insist(not list((ROOT / "portable-enabled").iterdir()))
     write(ROOT / "portable-enabled/1", "enabled-v1\n", 0o400)
-    write(ROOT / "portable-ready-v1", "portable-layout-validated\n", 0o400)
-    write(ROOT / "portable-publisher.lock", "", 0o444)
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519",
-                    "-out", str(ROOT / "publisher.pem")], check=True)
-    os.chown(ROOT / "publisher.pem", 12010, 12010)
-    (ROOT / "publisher.pem").chmod(0o600)
-    subprocess.run(["openssl", "pkey", "-in", str(ROOT / "publisher.pem"),
-                    "-pubout", "-out", "publisher-test.pub"], check=True)
+    # Use the same keys, policies and layout created by the provisioner.
+    Path("publisher-test.pub").write_bytes(Path("/run/rconfig-f02/publisher.pub").read_bytes())
     for device in (1, 2):
         client(device, "rm /incoming/backup.cfg\nrm /incoming/backup.ready.json\nbye\n")
         # Previous synthetic transport fixture grants, not customer data.
         (ROOT / f"quarantine/{device}/grants/{device}.json").unlink()
-        directory(ROOT / f"published/{device}", 0o750, 12010, 33)
-        directory(ROOT / f"published/.private-{device}", 0o700, 12010, 12010)
-        uid = 12000 + device
-        write(Path(BINDINGS) / f"{uid}.json",
-              {"version": 1, "device": device, "uid": uid, "gid": uid,
-               "limits": {"max_bytes": 2048, "max_files": 8, "max_file_bytes": 512,
-                          "reserve_bytes": 67108864, "reserve_inodes": 128}},
-              0o440, 0, uid)
-    write(ROOT / "device-bindings.json",
-          {"version": 1, "publisher_uid": 12010, "publisher_gid": 12010,
-           "devices": [{"device": d, "uploader_uid": 12000 + d, "reader_gid": 33}
-                       for d in (1, 2)]})
-    write(ROOT / "automation.json", {"version": 1, "devices": [
-        {"device": d, "rule": d, "filename": "backup-{run}.cfg"} for d in (1, 2)]})
-    write(ROOT / "portable-budget.json",
-          {"version": 1, "total": {"bytes": 131072, "files": 1000},
-           "publication": {"bytes": 512, "files": 1},
-           "metadata": {"bytes": 65536, "files": 100},
-           "reserve_bytes": 67108864, "reserve_inodes": 128})
 
 
 class Reader:
