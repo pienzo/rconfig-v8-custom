@@ -8,8 +8,8 @@ RUN apt-get update \
     && install -d -o root -g root -m 0755 /run/sshd /opt/f02/portable /opt/f02/publisher
 COPY portable/requirements.amd64-py312.txt /opt/f02/requirements.txt
 RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /opt/f02/requirements.txt
-COPY publisher/publish.py /opt/f02/publisher/publish.py
-COPY portable/inbox.py portable/session.py portable/sender_binding.py portable/sftp_wire.py /opt/f02/portable/
+COPY publisher/publish.py publisher/controller.py publisher/issue_grant.py /opt/f02/publisher/
+COPY portable/inbox.py portable/session.py portable/sender_binding.py portable/sftp_wire.py portable/budget.py portable/provision.py /opt/f02/portable/
 COPY portable/sshd_config /etc/ssh/f02_sshd_config
 COPY portable/subsystem.sh /opt/f02/subsystem
 RUN chown -R root:root /opt/f02 /etc/ssh/f02_sshd_config \
@@ -22,5 +22,4 @@ ENTRYPOINT ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/f02_sshd_config"]
 
 FROM runtime AS ci
 COPY portable/test_inbox.py portable/test_session.py portable/test_wire.py portable/test_authenticated.sh /opt/f02/portable/
-COPY publisher/controller.py publisher/issue_grant.py /opt/f02/publisher/
-COPY portable/budget.py portable/coordinator.py portable/test_budget.py portable/check_coordinator.py /opt/f02/portable/
+COPY portable/coordinator.py portable/test_budget.py portable/check_coordinator.py portable/test_provision.py /opt/f02/portable/
