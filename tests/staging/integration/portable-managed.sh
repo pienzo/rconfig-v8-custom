@@ -4,11 +4,13 @@
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
-test "$#" = 4
+test "$#" = 6
 project="$1"
 plan="$2"
 unsupported_plan="$3"
 combined_plan="$4"
+all_plan="$5"
+presence_source="$6"
 test "$project" = "rconfig-portable-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export RCONFIG_PORTABLE_MANAGED_APPROVAL=managed-loopback-v1
 export RCONFIG_SFTP_PORT=22222
@@ -20,12 +22,14 @@ umask 077
 dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "$@"; }
 mc() { dc -f compose.portable-managed.yaml "$@"; }
 nc() { mc -f compose.portable-native.yaml "$@"; }
+pc() { RCONFIG_PRESENCE_SOURCE="$presence_source" RCONFIG_PORTABLE_PRESENCE_APPROVAL=presence-loopback-v1 nc -f compose.portable-presence.yaml "$@"; }
 server_pid=
 cleanup() {
     if [ -n "$server_pid" ]; then
         kill "$server_pid" 2>/dev/null || true
         wait "$server_pid" 2>/dev/null || true
     fi
+    pc down --volumes --timeout 120 >/dev/null 2>&1 || true
     nc down --volumes --timeout 120 >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
 }
@@ -222,3 +226,46 @@ test "$(worker ledger)" = "$ledger"
 test "$proof" = "$(nc exec -T horizon php -r "$phpcode" verify)"
 printf 'pwd\nbye\n' | client
 echo 'PORTABLE_NATIVE_AND_MANAGED_CORE_BACKUP=PASS'
+
+# Add the metadata-only observer to the already verified live Native+Managed stack.
+presence_before="$(identity)"
+source_state="$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
+if commission --plan "$all_plan" --check; then exit 1; fi
+commission --plan "$all_plan" --presence-source "$presence_source" --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
+test "$presence_before" = "$(identity)"
+commission --plan "$all_plan" --presence-source "$presence_source" --apply --approval managed-native-presence-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$proof" = "$(pc exec -T horizon php -r "$phpcode" verify)"
+presence_identity="$(identity)"
+commission --plan "$all_plan" --presence-source "$presence_source" --apply --approval managed-native-presence-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$presence_identity" = "$(identity)"
+for role in app scheduler; do
+    test -z "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/rconfig-local-presence"}}{{.Source}}{{end}}{{end}}' "$(pc ps -q "$role")")"
+done
+test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/rconfig-local-presence"}}{{.Source}} {{.RW}}{{end}}{{end}}' "$(pc ps -q horizon)")" = "$presence_source false"
+presence_php="$(tail -n +2 tests/staging/integration/production-presence.php)"
+probe() { pc exec -T --user 1000:33 app php -r "$presence_php" -- "$@"; }
+presence_ledger="$(probe ledger)"
+test "${#presence_ledger}" = 64
+probe seed
+for ((i=0;i<180;i++)); do
+    status=0
+    probe verify || status=$?
+    if [ "$status" = 0 ]; then break; fi
+    test "$status" = 10
+    sleep 2
+done
+test "$status" = 0
+pc stop scheduler
+for ((i=0;i<45;i++)); do
+    status=0
+    probe drain || status=$?
+    if [ "$status" = 0 ]; then break; fi
+    test "$status" = 10
+    sleep 2
+done
+test "$status" = 0
+test "$(probe ledger)" = "$presence_ledger"
+test "$proof" = "$(pc exec -T horizon php -r "$phpcode" verify)"
+test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
+printf 'pwd\nbye\n' | client
+echo 'PORTABLE_ALL_BACKUP_MODES_AND_SOURCE_INTEGRITY=PASS'

@@ -59,6 +59,7 @@ jobs:
         run: |
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
+          sudo python3 -B -m unittest discover -s docker/production -p test_portable_presence_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
       - name: Validate actual portable Compose hash CLI before image build
         shell: bash
@@ -71,8 +72,9 @@ jobs:
           set -euo pipefail
           docker compose version
           PYTHONPATH=docker/production python3 -B - <<'PYHASH'
+          from pathlib import Path
           import portable_commission as pc
-          stack = pc.Stack("rconfig-portable-hash-ci", pc.environment())
+          stack = pc.Stack("rconfig-portable-hash-ci", pc.environment(source=Path("/tmp/rconfig-presence-ci")))
           base = stack.config()
           managed = stack.config(True)
           assert set(stack.hashes()) == pc.BASE_SERVICES == set(base["services"])
@@ -93,6 +95,25 @@ jobs:
               dormant["services"]["horizon"]["networks"]["backend"] = {}
               assert routed["services"] == dormant["services"]
           print("PORTABLE_NATIVE_COMPOSE_HASHES=PASS")
+          for m in (False, True):
+              for n in (False, True):
+                  old, new = stack.config(m, n), stack.config(m, n, True)
+                  before, after = stack.hashes(m, n), stack.hashes(m, n, True)
+                  assert set(before) == set(after)
+                  assert {k for k in before if before[k] != after[k]} == set(pc.PRESENCE_ROLES)
+                  assert new["networks"] == old["networks"]
+                  assert set(new["volumes"]) == set(old["volumes"]) | {"presence_approval"}
+                  assert set(new["services"]) == set(old["services"]) | pc.PRESENCE_SETUP
+                  for name, service in old["services"].items():
+                      actual = new["services"][name]
+                      if name in pc.PRESENCE_ROLES:
+                          assert actual["environment"].pop("RCONFIG_PRODUCTION_PRESENCE") == "local-presence-v1"
+                          actual["volumes"] = [v for v in actual["volumes"] if v["target"] not in (pc.PRESENCE_TARGET, "/run/rconfig-presence")]
+                      for spec in (service, actual):
+                          if "volumes" in spec:
+                              spec["volumes"].sort(key=lambda v: v["target"])
+                      assert service == actual, name
+          print("PORTABLE_PRESENCE_COMPOSE_HASHES=PASS")
           print("PORTABLE_COMMISSION_COMPOSE_HASH_CLI=PASS")
           PYHASH
       - name: Validate protected config derivation before build

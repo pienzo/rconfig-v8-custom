@@ -1,0 +1,64 @@
+# Operator-approved existing source directory; always metadata-only, RO.
+# No source mount on web app, scheduler, coordinator or SFTP.
+x-presence-role: &presence-role
+  environment:
+    RCONFIG_PRODUCTION_PRESENCE: local-presence-v1
+  volumes:
+    - &presence-approval
+      type: volume
+      source: presence_approval
+      target: /run/rconfig-presence
+      read_only: true
+      volume: {nocopy: true}
+
+services:
+  presence-source-check:
+    profiles: [presence-setup]
+    image: ${RCONFIG_APP_IMAGE:?Set reviewed local application image}
+    pull_policy: never
+    restart: 'no'
+    user: '1000:33'
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [/bin/sh, /var/www/html/rconfig/docker/production/portable_presence_source.sh]
+    volumes:
+      - &presence-source
+        type: bind
+        source: ${RCONFIG_PRESENCE_SOURCE:?Select an existing approved backup directory}
+        target: /run/rconfig-local-presence
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rprivate
+  presence-config-init:
+    profiles: [presence-setup]
+    image: ${RCONFIG_INIT_IMAGE:?Set reviewed local matching coordinator image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RCONFIG_PORTABLE_PRESENCE_APPROVAL: ${RCONFIG_PORTABLE_PRESENCE_APPROVAL:?Explicit presence-loopback-v1 required}
+    entrypoint: [/usr/bin/python3, -E, -s, -B, /var/www/html/rconfig/docker/production/portable_presence_init.py]
+    volumes:
+      - type: volume
+        source: presence_approval
+        target: /run/rconfig-presence
+        volume: {nocopy: true}
+  app:
+    <<: *presence-role
+  scheduler:
+    <<: *presence-role
+  horizon:
+    <<: *presence-role
+    volumes:
+      - *presence-approval
+      - *presence-source
+volumes:
+  presence_approval: {}

@@ -124,11 +124,28 @@ fi
 # worker sees the approved source tree; no mounted PHP or arbitrary path.
 presence_profile=${RCONFIG_PRODUCTION_PRESENCE:-}
 presence_root=/run/rconfig-local-presence
-presence_approval=/run/secrets/presence_runtime_approval
+presence_legacy_approval=/run/secrets/presence_runtime_approval
+presence_approval="$presence_legacy_approval"
+presence_seal=/run/rconfig-presence
 case "$presence_profile" in
     local-presence-v1)
+        if [ "$portable" = portable-v1 ]; then
+            presence_approval="$presence_seal/presence_runtime_approval"
+            [ -d "$presence_seal" ] && [ ! -L "$presence_seal" ] &&
+                mount_mode "$presence_seal" ro &&
+                [ "$(stat -c '%u:%g:%a' "$presence_seal")" = 0:0:755 ] &&
+                [ "$(ls -A "$presence_seal")" = presence_runtime_approval ] &&
+                [ ! -e "$presence_legacy_approval" ] && [ ! -L "$presence_legacy_approval" ] &&
+                no_mount_tree "$presence_legacy_approval" ||
+                fail 'portable presence approval must be a protected read-only mount'
+            LC_ALL=C awk -v target="$presence_seal/" 'index($5, target) == 1 { found=1 } END { exit found }' /proc/self/mountinfo ||
+                fail 'nested presence approval mount forbidden'
+        else
+            [ ! -e "$presence_seal" ] && [ ! -L "$presence_seal" ] && no_mount_tree "$presence_seal" &&
+                mount_mode "$presence_approval" ro ||
+                fail 'presence approval must be a protected read-only mount'
+        fi
         [ -f "$presence_approval" ] && [ ! -L "$presence_approval" ] &&
-            mount_mode "$presence_approval" ro &&
             [ "$(stat -c '%u:%g:%a' "$presence_approval")" = 0:0:444 ] ||
             fail 'presence approval must be a protected read-only mount'
         if [ "$role" = horizon ]; then
@@ -136,8 +153,13 @@ case "$presence_profile" in
                 mount_mode "$presence_root" ro && [ -r "$presence_root" ] &&
                 [ -x "$presence_root" ] && [ ! -w "$presence_root" ] ||
                 fail 'presence source must be worker-readable and read-only'
-            [ "$(stat -c '%u:%g:%a' "$presence_root")" = 0:33:750 ] ||
-                fail 'presence source root ownership or mode mismatch'
+            if [ "$portable" = portable-v1 ]; then
+                /bin/sh "$root/docker/production/portable_presence_source.sh" >/dev/null ||
+                    fail 'portable presence source preflight refused'
+            else
+                [ "$(stat -c '%u:%g:%a' "$presence_root")" = 0:33:750 ] ||
+                    fail 'presence source root ownership or mode mismatch'
+            fi
             LC_ALL=C awk -v target="$presence_root/" 'index($5, target) == 1 { found=1 } END { exit found }' /proc/self/mountinfo ||
                 fail 'presence nested source mount forbidden'
         else
@@ -147,6 +169,7 @@ case "$presence_profile" in
         ;;
     '')
         [ ! -e "$presence_approval" ] && [ ! -L "$presence_approval" ] && no_mount_tree "$presence_approval" &&
+            [ ! -e "$presence_seal" ] && [ ! -L "$presence_seal" ] && no_mount_tree "$presence_seal" &&
             [ ! -e "$presence_root" ] && [ ! -L "$presence_root" ] && no_mount_tree "$presence_root" ||
             fail 'presence mount forbidden without profile'
         ;;

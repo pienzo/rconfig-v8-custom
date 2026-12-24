@@ -584,3 +584,52 @@ unchanged Managed history and receipt. Local tests are not a substitute
 for these hosted tests or independent deployment acceptance. Local
 Presence, existing-directory storage, notification channel commissioning
 and real TLS remain release work; no production authorization is implied.
+
+
+## Local Presence on an existing directory — candidate (#444)
+
+Local Presence can be selected alone (named volumes or existing directory)
+or alongside Native and/or Managed SFTP (named volumes for application
+and Managed data). In every Presence profile the administrator supplies
+one existing canonical absolute folder on the local Linux Docker host.
+The alias is `local_backups`, and each rule selects a relative directory
+and filename pattern. The source must be readable/traversable by the
+worker (1000:33); no installer chmod, chown, mkdir, disk formatting, or
+host service installation is performed on that source. This does not
+prove transfer completeness or generate an F02 verified receipt.
+Do not select a system, application, secrets, or Docker data directory;
+protect the source mount topology and ancestors. Nested mounts and
+symlinked source roots are refused.
+
+```sh
+# Presence alone, using the wizard's exported plan.
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT --plan presence-plan.json \
+  --presence-source /path/to/existing/backups --check
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT --plan presence-plan.json \
+  --presence-source /path/to/existing/backups \
+  --apply --approval presence-loopback-v1
+```
+
+For Native+Presence use `native-presence-loopback-v1`; for Managed+Presence
+use `managed-presence-loopback-v1`; for all three use
+`managed-native-presence-loopback-v1`. Managed modes still require the
+existing sealed enrollment. The source does not travel in the web plan
+or reach the web/scheduler/SFTP/coordinator containers. Apply verifies
+the directory identity from the unprivileged ephemeral probe against
+the local Linux Docker host before writing the separate approval
+volume, and verifies the live worker sees the same identity. Subsequent
+Compose operations must preserve `compose.portable-presence.yaml`,
+`RCONFIG_PRESENCE_SOURCE` and
+`RCONFIG_PORTABLE_PRESENCE_APPROVAL=presence-loopback-v1`, along with any
+previous overlays. No implicit activation or deletion; repeated apply
+verifies the existing seal and leaves unrelated containers unchanged.
+Do not reconfigure while user jobs or rules are active.
+
+This is read-only metadata observation, not general acceptance of
+arbitrary writable bind-backed application or Managed storage.
+CI checks actual authenticated wizard export, Presence-only and all
+three runtime profiles, manual/scheduled present and scheduled absent,
+same source ownership/hash/inode, and unchanged Native and Managed
+ledgers. Hosted CI and independent release acceptance remain necessary.

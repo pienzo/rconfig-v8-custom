@@ -21,7 +21,14 @@ for image in "$RCONFIG_APP_IMAGE" "$RCONFIG_INIT_IMAGE" "$RCONFIG_DB_IMAGE" "$RC
 done
 fixture="$(mktemp -d)"
 chmod 700 "$fixture"
+mkdir -m 0755 "$fixture/presence-source"
+presence_source="$fixture/presence-source"
+mkdir -m 0755 "$presence_source/positive" "$presence_source/negative"
+printf 'synthetic local configuration\n' >"$presence_source/positive/backup_ci.cfg"
+chmod 0644 "$presence_source/positive/backup_ci.cfg"
+pc() { RCONFIG_PRESENCE_SOURCE="$presence_source" RCONFIG_PORTABLE_PRESENCE_APPROVAL=presence-loopback-v1 dc -f compose.portable-presence.yaml "$@"; }
 cleanup() {
+    pc down --volumes --timeout 120 >/dev/null 2>&1 || true
     nc down --volumes --timeout 120 >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
 }
@@ -141,10 +148,13 @@ PYPLAN
 # Export the specific supported profile from the actual authenticated planner.
 test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d '{"devices":1,"backups_per_device_per_day":1,"average_backup_kib":256,"retention_days":90,"storage":"named_volume","backup_modes":["managed_sftp"],"notification_channels":[]}' -o "$fixture/managed-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
 # Other supported selections must also come from the authenticated wizard.
-for selection in native combined; do
+for selection in native combined presence all; do
+    storage=named_volume
     modes='["native"]'
     if [ "$selection" = combined ]; then modes='["native","managed_sftp"]'; fi
-    test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d "{\"devices\":2,\"backups_per_device_per_day\":1,\"average_backup_kib\":256,\"retention_days\":90,\"storage\":\"named_volume\",\"backup_modes\":$modes,\"notification_channels\":[]}" -o "$fixture/$selection-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
+    if [ "$selection" = presence ]; then modes='["local_presence"]'; storage=existing_directory; fi
+    if [ "$selection" = all ]; then modes='["native","managed_sftp","local_presence"]'; fi
+    test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d "{\"devices\":2,\"backups_per_device_per_day\":1,\"average_backup_kib\":256,\"retention_days\":90,\"storage\":\"$storage\",\"backup_modes\":$modes,\"notification_channels\":[]}" -o "$fixture/$selection-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
 done
 test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
@@ -183,5 +193,29 @@ test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
 test "$(web -o /dev/null -w '%{http_code}' "$origin/login")" = 200
 echo "PORTABLE_FIRST_INSTALL_AND_RECREATE=PASS"
+# Local Presence alone uses an existing source, without Managed or routed worker.
+presence_commission() {
+    env -u RCONFIG_SFTP_IMAGE python3 -B docker/production/portable_commission.py \
+        --project "$project" --plan "$fixture/presence-plan.json" "$@"
+}
+source_state="$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
+original="$(identity)"
+if presence_commission --check; then exit 1; fi
+ln -s "$presence_source" "$fixture/foreign-link"
+if presence_commission --presence-source "$fixture/foreign-link" --check; then exit 1; fi
+test "$original" = "$(identity)"
+presence_commission --presence-source "$presence_source" --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
+presence_commission --presence-source "$presence_source" --apply --approval presence-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=sftp")"
+presence_identity="$(identity)"
+presence_commission --presence-source "$presence_source" --apply --approval presence-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$presence_identity" = "$(identity)"
+test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
+test "$before" = "$(fingerprints)"
+test "$db_before" = "$(dbfingerprint)"
+echo 'PORTABLE_PRESENCE_ONLY_COMMISSION_REPEAT=PASS'
+# Disposable test recreation, retaining the already sealed named volumes.
+pc down --timeout 120
+start
 # Keep the already bootstrapped disposable project for actual Managed receipt.
-bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json" "$fixture/combined-plan.json"
+bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json" "$fixture/combined-plan.json" "$fixture/all-plan.json" "$presence_source"

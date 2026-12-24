@@ -2,10 +2,16 @@
 
 **Cross-chat handoff and full roadmap:** [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) (verified history, all phases, blockers, next steps). See [issue #23](https://github.com/pienzo/rconfig-v8-custom/issues/23) for documentation tracking.
 
-**Checkpoint:** 2026-12-24  
+**Checkpoint:** 2026-12-25  
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #441 merged after **5/5 workflows and 11/11 jobs PASS**, including authenticated guided Managed commissioning, actual SFTP receipt and idempotent apply. Release gate #424 remains open. Issue #442 adds native-only and native+Managed portable commissioning; Local Presence, existing-directory acceptance, notification commissioning, trusted TLS, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval remain open.
+**Current gate:** PR #443 merged after **5/5 workflows and 11/11 jobs PASS**, including real Native Core backup beside Managed SFTP and repeated guided commissioning. Issue #444 adds portable Local Presence on an existing read-only directory. Release gate #424 remains open: notification commissioning, general existing-directory storage for writable data, trusted TLS, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval.
+
+## 2026-12-25 — Native + Managed commissioning accepted; Local Presence candidate (#444)
+
+- PR #443 exact head `905fe52be438695253b810a54763a4aa9d0c8e24`: **5/5 workflows, 11/11 jobs PASS** ([production bootstrap #51678785266](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51678785266), [CI #51678785273](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51678785273)). Job 159748820494: 27/27 focused Python tests and actual Compose native hash contract; job 159748951678: Native-only commissioning/repeat, real Managed receipt and recreation, actual native Core SSH backup beside preserved Managed receipt. PHP 2451 passed / 12 skipped (11929 assertions), supplemental 5/19; Vitest 521/521. Squash merge `28a794173168f7340297eac8f37a9f68f8cf3b35`; all eight changed blobs equal exact tested head, reconstructed tree `177700ba471ae57a5fc125d45ce81c8b2c45c112`.
+- Issue #444: reusable existing read-only backup directory with no formatting, host chown/chmod, or source write; worker-exclusive mount, explicit local Docker source identity, protected named-volume presence approval, seven additive mode combinations, guarded migrations of runtime roles, and unchanged legacy gates. Local 34/34 commissioning tests pass; two seal tests require root and are skipped locally. Shell syntax and Python compilation pass. Hosted CI must validate actual Compose/hash contract, real root-owned seal, Presence-only repeat and combined real manual/scheduled presence+absence with preserved source and Native/Managed history. No VM changes, actual provider delivery or production deployment.
+
 
 ## 2026-12-24 — Guided Managed commissioning accepted; native profile candidate (#442)
 
