@@ -59,6 +59,7 @@ jobs:
         run: |
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
+          python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
       - name: Validate protected config derivation before build
         shell: bash
         run: |

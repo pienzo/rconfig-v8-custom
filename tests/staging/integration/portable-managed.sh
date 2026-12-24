@@ -4,8 +4,10 @@
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
-test "$#" = 1
+test "$#" = 3
 project="$1"
+plan="$2"
+unsupported_plan="$3"
 test "$project" = "rconfig-portable-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export RCONFIG_PORTABLE_MANAGED_APPROVAL=managed-loopback-v1
 export RCONFIG_SFTP_PORT=22222
@@ -65,11 +67,27 @@ assert all(not x.get("privileged") and "docker.sock" not in str(x) for x in s.va
 print("PORTABLE_MANAGED_COMPOSE_CONTRACT=PASS")
 PY
 provision() { mc run --rm --no-deps -T managed-storage-init "$@" < "$fixture/enrollment.json"; }
-provision init
-mc run --rm --no-deps -T managed-config-init | grep -Fx 'PORTABLE_MANAGED_CONFIG=CREATED'
-mc run --rm --no-deps -T managed-config-init | grep -Fx 'PORTABLE_MANAGED_CONFIG=EXISTING'
-# The two named volumes now exist, including their required subpaths.
-mc up -d --no-deps --force-recreate --wait --wait-timeout 180 app horizon scheduler sftp coordinator
+# The actual HTTPS-exported plan now drives the single operator command.
+# Compare project container and volume identities around check/refusals.
+commission() {
+    python3 -B docker/production/portable_commission.py --project "$project" --enrollment "$fixture/enrollment.json" "$@"
+}
+identity() {
+    docker ps -aq --filter "label=com.docker.compose.project=$project" | sort
+    docker volume ls -q --filter "label=com.docker.compose.project=$project" | sort
+}
+before_apply="$(identity)"
+commission --plan "$plan" --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
+if commission --plan "$unsupported_plan" --apply --approval managed-loopback-v1; then exit 1; fi
+if commission --plan "$plan" --apply; then exit 1; fi
+if python3 -B docker/production/portable_commission.py --project "$project-absent" --enrollment "$fixture/enrollment.json" --plan "$plan" --apply --approval managed-loopback-v1; then exit 1; fi
+test "$before_apply" = "$(identity)"
+echo 'PORTABLE_COMMISSION_CHECK_AND_REFUSALS=PASS'
+commission --plan "$plan" --apply --approval managed-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+after_apply="$(identity)"
+commission --plan "$plan" --apply --approval managed-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+test "$after_apply" = "$(identity)"
+echo 'PORTABLE_COMMISSION_REPEAT=PASS'
 mc logs --no-color coordinator | grep -F 'F02_PORTABLE_COORDINATOR_READY=PASS'
 # Verify the SSH host key via the protected volume, never trust-on-first-use.
 mc exec -T sftp cat /run/rconfig-f02/host_ed25519.pub > "$fixture/host.pub"

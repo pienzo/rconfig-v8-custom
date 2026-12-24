@@ -473,3 +473,61 @@ release gates. Added focused PHP/API and Vue tests plus a real authenticated
 HTTPS plan proof in the existing disposable first-install test, including
 preservation of the sealed configuration and DB fingerprint. Hosted
 execution is pending.
+
+
+## Operator commissioning bridge — Managed-only candidate (#440)
+
+The authenticated wizard was accepted in PR #439 (actual hosted HTTPS
+plan export and Managed receipt/recreation). On the reviewed Docker host
+the release operator can now check and apply that specific profile with
+one CLI instead of separately invoking the volume setup and role startup:
+
+```sh
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT \
+  --plan commissioning-plan.json --enrollment enrollment.json --check
+python3 -B docker/production/portable_commission.py \
+  --project YOUR_EXISTING_PORTABLE_PROJECT \
+  --plan commissioning-plan.json --enrollment enrollment.json \
+  --apply --approval managed-loopback-v1
+```
+
+Use the same reviewed local images, environment and release directory as
+the already bootstrapped portable stack (including its original
+`RCONFIG_PORTABLE_LAB_APPROVAL=loopback-only-v1`, HTTPS port/timezone and
+the reviewed SFTP image). Enrollment is the existing validated public-key
+policy shown above, with explicitly created inactive rule/device pairs.
+The device count is an estimate; enrollment cannot exceed it.
+The check is the default even when `--check` is omitted. It validates
+bounded, unique-key JSON, the supported profile, the existing service
+config hashes/image identities/health, project-owned ordinary volumes,
+and the actual inactive rule/device pairs, with no pending F02 run.
+It does not create containers/volumes or apply resource recommendations.
+Do not run concurrent Compose or rule changes during commissioning.
+The operator is already trusted with Docker; the web app receives no
+Docker socket, host path or execution authority.
+
+This slice accepts **named volume + Managed SFTP only + no notification
+channels** and explicitly refuses other selections; do not silently
+discard desired modes. Approval still authorizes a loopback-only lab.
+Apply delegates to the existing storage and config init, then starts the
+five Managed runtime roles through Compose. It never recreates
+DB/Redis/bootstrap/init, formats storage, adds host users, edits systemd,
+activates a device/rule, purges files or sends notifications. Repeat with
+the identical enrollment on an exactly healthy Managed project verifies
+the sealed state without recreation. Rule activation and device
+approval remain separate actions. The wizard recommendations are advice,
+not physical quota guarantees or auto-retention. A failed initialization
+or partial service transition is not silently reset: retain all volumes,
+inspect the exact reviewed overlay and recover via the existing sealed
+configuration/checkpoint process. Never use `down -v` as a repair on a
+customer installation.
+
+The hosted integration now obtains a second supported plan from the real
+authenticated planner, checks non-mutating refusal of unsupported plan,
+absent project and missing approval, invokes this CLI, verifies repeated
+apply leaves container/volume identities unchanged, then exercises the
+existing scheduler→SFTP→Horizon receipt and recreation checks. Local unit
+tests use mocked Docker calls; actual Compose behavior awaits hosted CI.
+The other portable modes, directory option, real TLS, onboarding of
+senders and external provider acceptance remain release gates.
