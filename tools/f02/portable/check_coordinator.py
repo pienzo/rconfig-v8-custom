@@ -160,18 +160,22 @@ def main():
             refuses(attempt)
             # A second process holding the inherited open-file description
             # continues to serialize publication after the parent's close.
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"],
-                                     pass_fds=(lock,))
+            child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.buffer.read(1)"],
+                                     pass_fds=(lock,), stdin=subprocess.PIPE)
         try:
             refuses(attempt)
         finally:
-            child.terminate()
+            child.stdin.close()
             child.wait(timeout=5)
     insist(attempt() == "awaiting delivery")
     client(1, "get /grants/10.json real-grant.json\nbye\n")
     grant = json.loads(Path("real-grant.json").read_bytes())
     insist(grant["run"] == 10 and grant["device"] == 1 and "rule" not in grant)
     first_grant = (ROOT / "grants/10.json").read_bytes()
+    (ROOT / "portable-enabled/1").unlink()
+    refuses(attempt)
+    insist((ROOT / "grants/10.json").read_bytes() == first_grant)
+    write(ROOT / "portable-enabled/1", "enabled-v1\n", 0o400)
     Path("payload.cfg").write_bytes(b"x" * 128)
     manifest = {"version": 1, "device": 1, "nonce": grant["nonce"],
                 "filename": grant["filename"], "size": 128, "sha256": "0" * 64}

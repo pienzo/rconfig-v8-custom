@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from portable.budget import Cap, add, check_entries, free_guard, parse_budget, record_inventory
-from portable.coordinator import LocalReader
+from portable.coordinator import LocalReader, require_approval
 from publisher.publish import OPEN_DIR, Refused
 
 
@@ -79,6 +79,26 @@ class BudgetTests(unittest.TestCase):
                     fields["f_flag"] = os.ST_RDONLY
                     with self.assertRaises(Refused):
                         free_guard(fd, Cap(0, 0), 67108864, 128)
+            finally:
+                os.close(fd)
+
+    def test_missing_approval_is_explicit_refusal(self):
+        with tempfile.TemporaryDirectory() as path:
+            fd = os.open(path, OPEN_DIR)
+            try:
+                with self.assertRaises(Refused):
+                    require_approval(fd, 2)
+                with patch("portable.coordinator.bounded_read", side_effect=FileNotFoundError):
+                    with self.assertRaises(Refused):
+                        require_approval(fd, 2)
+                with patch("portable.coordinator.bounded_read", side_effect=PermissionError):
+                    with self.assertRaises(PermissionError):
+                        require_approval(fd, 2)
+                with patch("portable.coordinator.bounded_read", return_value=b"enabled-v1\n"):
+                    require_approval(fd, 2)
+                with patch("portable.coordinator.bounded_read", return_value=b"wrong"):
+                    with self.assertRaises(Refused):
+                        require_approval(fd, 2)
             finally:
                 os.close(fd)
 

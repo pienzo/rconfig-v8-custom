@@ -50,6 +50,16 @@ class LocalReader:
         return result.stdout
 
 
+def require_approval(enabled, device):
+    # Missing/revoked approval is a policy refusal, including a concurrent
+    # removal while the marker is opened or read. Do not mask other IO errors.
+    try:
+        require(bounded_read(enabled, str(device), MAX_RECORD, 0, 0o400)
+                == b"enabled-v1\n")
+    except FileNotFoundError:
+        raise Refused() from None
+
+
 def tick(path, binding_path, reader, device):
     require(os.geteuid() == 0 and type(device) is int and device > 0)
     with contextlib.ExitStack() as stack:
@@ -57,9 +67,8 @@ def tick(path, binding_path, reader, device):
         require(bounded_read(root, "portable-ready-v1", MAX_RECORD, 0, 0o400)
                 == b"portable-layout-validated\n")
         enabled = directory(stack, root, "portable-enabled", owner=0, private=True)
-        require(bounded_read(enabled, str(device), MAX_RECORD, 0, 0o400)
-                == b"enabled-v1\n")
         lock = stack.enter_context(publisher_lock(root))
+        require_approval(enabled, device)
         bindings = root_directory(stack, binding_path)
         budget = Budget(stack, root, bindings)
         entry = automation_policy(root, device)
