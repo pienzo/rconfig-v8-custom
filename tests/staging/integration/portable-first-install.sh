@@ -114,3 +114,5 @@ test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
 test "$(web -o /dev/null -w '%{http_code}' "$origin/login")" = 200
 echo "PORTABLE_FIRST_INSTALL_AND_RECREATE=PASS"
+# Keep the already bootstrapped disposable project for actual Managed receipt.
+bash tests/staging/integration/portable-managed.sh "$project"

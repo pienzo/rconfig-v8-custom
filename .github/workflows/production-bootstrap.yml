@@ -5,9 +5,10 @@ on:
     paths:
       - 'Dockerfile'
       - 'bootstrap/app.php'
-      - 'compose.portable.yaml'
+      - 'compose.portable*.yaml'
       - 'tools/f02/portable/Coordinator.Dockerfile'
-      - 'tests/staging/integration/portable-first-install.sh'
+      - 'tests/staging/integration/portable-*.sh'
+      - 'tests/staging/integration/portable-*.php'
       - '.dockerignore'
       - 'app/Services/Staging/**'
       - 'compose.production*.yaml'
@@ -55,7 +56,9 @@ jobs:
       - name: Validate offline candidate bundle metadata and refusal tests
         run: python3 -B -m unittest discover -s docker/production -p test_bundle.py
       - name: Test portable initializer with real ownership and refusal cases
-        run: sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
+        run: |
+          sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
+          sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
       - name: Validate protected config derivation before build
         shell: bash
         run: |
@@ -153,8 +156,11 @@ jobs:
         shell: bash
         env:
           RCONFIG_INIT_IMAGE: rconfig-custom-ci:portable-init
+          RCONFIG_SFTP_IMAGE: rconfig-custom-ci:portable-sftp
         run: |
           set -euo pipefail
           docker buildx build --builder default --load --pull=false -f tools/f02/portable/Coordinator.Dockerfile --build-arg RCONFIG_APP_IMAGE="$RCONFIG_APP_IMAGE" -t "$RCONFIG_INIT_IMAGE" tools/f02
+          docker buildx build --builder default --load --pull=false --target runtime -f tools/f02/portable/Dockerfile -t "$RCONFIG_SFTP_IMAGE" tools/f02
+          bash -n tests/staging/integration/portable-managed.sh
           bash -n tests/staging/integration/portable-first-install.sh
           bash tests/staging/integration/portable-first-install.sh

@@ -36,7 +36,6 @@ portable=${RCONFIG_PORTABLE_CONFIG:-}
 case "$portable" in
     '') mount_mode "$dotenv" ro || fail 'protected dotenv must be an explicit read-only mount' ;;
     portable-v1)
-        [ "$profile" = dormant-v1 ] || fail 'portable managed profile not yet enabled'
         dotenv=/run/rconfig-config/.env
         mount_mode /run/rconfig-config ro || fail 'portable configuration volume must be read-only'
         ;;
@@ -95,8 +94,16 @@ fi
 intake=/run/rconfig-f02/published
 approval=/run/secrets/managed_runtime_approval
 if [ "$profile" = managed-v1 ]; then
-    [ -f "$approval" ] && [ ! -L "$approval" ] && mount_mode "$approval" ro ||
-        fail 'managed approval must be mounted read-only'
+    if [ "$portable" = portable-v1 ]; then
+        approval=/run/rconfig-config/managed_runtime_approval
+        [ -f "$approval" ] && [ ! -L "$approval" ] && mount_mode /run/rconfig-config ro ||
+            fail 'managed approval must be mounted read-only'
+        [ ! -e /run/secrets/managed_runtime_approval ] && [ ! -L /run/secrets/managed_runtime_approval ] &&
+            no_mount_tree /run/secrets/managed_runtime_approval || fail 'legacy managed approval forbidden in portable profile'
+    else
+        [ -f "$approval" ] && [ ! -L "$approval" ] && mount_mode "$approval" ro ||
+            fail 'managed approval must be mounted read-only'
+    fi
     if [ "$role" = horizon ]; then
         [ -d "$intake" ] && [ ! -L "$intake" ] && mount_mode "$intake" ro ||
             fail 'managed reader intake must be mounted read-only'

@@ -1,0 +1,189 @@
+# Explicit disposable lab overlay; run the two setup services before creating
+# runtime containers (Docker requires volume subpaths to already exist).
+services:
+  managed-storage-init:
+    profiles: [managed-setup]
+    image: ${RCONFIG_SFTP_IMAGE:?Set reviewed local portable SFTP image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    working_dir: /opt/f02
+    entrypoint: [python3, -E, -s, -B, -m, portable.provision]
+    command: [init]
+    environment:
+      RCONFIG_PORTABLE_MANAGED_APPROVAL: ${RCONFIG_PORTABLE_MANAGED_APPROVAL:?Explicit managed-loopback-v1 required}
+    volumes:
+      - type: volume
+        source: managed_data
+        target: /var/lib/rconfig-f02
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_transport
+        target: /run/rconfig-f02
+        volume: {nocopy: true}
+  managed-config-init:
+    profiles: [managed-setup]
+    image: ${RCONFIG_INIT_IMAGE:?Set reviewed local matching coordinator image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    entrypoint: [/usr/bin/python3, -E, -s, -B, /var/www/html/rconfig/docker/production/portable_managed_init.py]
+    environment:
+      RCONFIG_PORTABLE_MANAGED_APPROVAL: ${RCONFIG_PORTABLE_MANAGED_APPROVAL:?Explicit managed-loopback-v1 required}
+    volumes:
+      - type: volume
+        source: app_config
+        target: /run/rconfig-managed-init/base
+        read_only: true
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_transport
+        target: /run/rconfig-managed-init/transport
+        read_only: true
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_config
+        target: /run/rconfig-managed-init/config
+        volume: {nocopy: true}
+  app:
+    environment:
+      RCONFIG_PRODUCTION_RUNTIME: managed-v1
+    volumes:
+      - type: volume
+        source: managed_config
+        target: /run/rconfig-config
+        read_only: true
+        volume: {nocopy: true}
+  horizon:
+    environment:
+      RCONFIG_PRODUCTION_RUNTIME: managed-v1
+    volumes:
+      - type: volume
+        source: managed_config
+        target: /run/rconfig-config
+        read_only: true
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_data
+        target: /run/rconfig-f02/published
+        read_only: true
+        volume: {nocopy: true, subpath: published}
+  scheduler:
+    environment:
+      RCONFIG_PRODUCTION_RUNTIME: managed-v1
+    volumes:
+      - type: volume
+        source: managed_config
+        target: /run/rconfig-config
+        read_only: true
+        volume: {nocopy: true}
+  sftp:
+    image: ${RCONFIG_SFTP_IMAGE:?Set reviewed local portable SFTP image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    # The container-local passwd/group entries are created on startup. No
+    # host /etc mount; the disposable writable root is not shared with app.
+    read_only: false
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID, SYS_CHROOT, AUDIT_WRITE]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    working_dir: /opt/f02
+    entrypoint: [python3, -E, -s, -B, -m, portable.provision]
+    command: [sftp]
+    environment:
+      RCONFIG_PORTABLE_MANAGED_APPROVAL: ${RCONFIG_PORTABLE_MANAGED_APPROVAL:?Explicit managed-loopback-v1 required}
+    networks: [ingress]
+    ports:
+      - target: 2222
+        published: ${RCONFIG_SFTP_PORT:-22222}
+        host_ip: 127.0.0.1
+        protocol: tcp
+    volumes:
+      - type: volume
+        source: managed_transport
+        target: /run/rconfig-f02
+        read_only: true
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_data
+        target: /var/lib/rconfig-f02/quarantine
+        volume: {nocopy: true, subpath: quarantine}
+    healthcheck:
+      test: [CMD-SHELL, 'test "$$(cat /proc/1/comm)" = sshd && /usr/sbin/sshd -t -f /etc/ssh/f02_sshd_config']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    stop_grace_period: 30s
+  coordinator:
+    image: ${RCONFIG_INIT_IMAGE:?Set reviewed local matching coordinator image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    read_only: false # Container-local identities, no host /etc.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID, AUDIT_WRITE]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+      - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    networks: [backend]
+    environment:
+      RCONFIG_PORTABLE_MANAGED_APPROVAL: ${RCONFIG_PORTABLE_MANAGED_APPROVAL:?Explicit managed-loopback-v1 required}
+    volumes:
+      - type: volume
+        source: managed_config
+        target: /run/rconfig-config
+        read_only: true
+        volume: {nocopy: true}
+      - type: volume
+        source: storage
+        target: /var/www/html/rconfig/storage
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_data
+        target: /var/lib/rconfig-f02
+        volume: {nocopy: true}
+      - type: volume
+        source: managed_data
+        target: /run/rconfig-f02/published
+        read_only: true
+        volume: {nocopy: true, subpath: published}
+      - type: volume
+        source: managed_transport
+        target: /run/rconfig-f02/portable-bindings
+        read_only: true
+        volume: {nocopy: true, subpath: portable-bindings}
+    healthcheck:
+      test: [CMD-SHELL, 'test -f /tmp/f02-coordinator-ready']
+      interval: 5s
+      timeout: 5s
+      retries: 18
+    depends_on:
+      horizon:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 360s
+volumes:
+  managed_data: {}
+  managed_transport: {}
+  managed_config: {}
