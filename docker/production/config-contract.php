@@ -12,8 +12,44 @@ function productionManagedKey(string $value): bool
     return is_string($raw) && strlen($raw) === 32 && base64_encode($raw) === substr($value, 7);
 }
 
+function productionEnvPath(string $root): string
+{
+    $profile = getenv('RCONFIG_PORTABLE_CONFIG');
+    if ($profile === false) {
+        return $root . '/.env';
+    }
+
+    $directory = '/run/rconfig-config';
+    productionRequire($profile === 'portable-v1'
+        && ! file_exists($root . '/.env') && ! is_link($root . '/.env')
+        && is_dir($directory) && ! is_link($directory) && realpath($directory) === $directory
+        && fileowner($directory) === 0 && filegroup($directory) === 33
+        && (fileperms($directory) & 0777) === 0750
+        && scandir($directory) === ['.', '..', '.env'], 'protected portable dotenv directory required');
+    $mounts = file('/proc/self/mountinfo', FILE_IGNORE_NEW_LINES);
+    productionRequire(is_array($mounts), 'portable mount inventory unavailable');
+    $count = 0;
+    foreach ($mounts as $line) {
+        $fields = explode(' ', $line);
+        $target = $fields[4] ?? '';
+        productionRequire(! str_starts_with($target, $directory . '/'), 'nested portable configuration mount forbidden');
+        if ($target === $directory) {
+            productionRequire(in_array('ro', explode(',', $fields[5] ?? ''), true), 'portable configuration must be read-only');
+            $count++;
+        }
+    }
+    productionRequire($count === 1, 'explicit portable configuration mount required');
+
+    return $directory . '/.env';
+}
+
 function productionConfigFingerprint(string $root, array $allowedAmbient, bool $managed = false): string
 {
+    $envPath = productionEnvPath($root);
+    if (getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1') {
+        productionRequire(! $managed, 'portable managed profile not yet enabled');
+        $allowedAmbient[] = 'RCONFIG_PORTABLE_CONFIG';
+    }
     // Refuse ambient settings before Laravel loads any providers. The approved
     // dotenv has no arbitrary extension points at first installation.
     $keys = array_merge(array_keys(getenv()), array_keys($_ENV), array_keys($_SERVER));
@@ -24,7 +60,6 @@ function productionConfigFingerprint(string $root, array $allowedAmbient, bool $
         productionRequire(preg_match('/^(APP_|ASSET_|DB_|REDIS_|RCONFIG_|MAIL_|CACHE_|SESSION_|QUEUE_|HORIZON_|HEALTHCHECK_|SECURITY_CHECK_|BROADCAST_|LARAVEL_|LOG_|AUTH_|BCRYPT_|HASH_|FILESYSTEM_|TIMEZONE$)/', (string) $key) !== 1, 'ambient configuration override');
     }
 
-    $envPath = $root . '/.env';
     productionRequire(is_file($envPath) && ! is_link($envPath) && is_readable($envPath)
         && fileowner($envPath) === 0 && filegroup($envPath) === 33
         && (fileperms($envPath) & 0777) === 0640 && filesize($envPath) <= 8192, 'protected configuration or credential missing');

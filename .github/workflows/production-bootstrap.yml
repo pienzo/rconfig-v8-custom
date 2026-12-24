@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'Dockerfile'
+      - 'bootstrap/app.php'
+      - 'compose.portable.yaml'
+      - 'tools/f02/portable/Coordinator.Dockerfile'
+      - 'tests/staging/integration/portable-first-install.sh'
       - '.dockerignore'
       - 'app/Services/Staging/**'
       - 'compose.production*.yaml'
@@ -50,6 +54,8 @@ jobs:
           persist-credentials: false
       - name: Validate offline candidate bundle metadata and refusal tests
         run: python3 -B -m unittest discover -s docker/production -p test_bundle.py
+      - name: Test portable initializer with real ownership and refusal cases
+        run: sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
       - name: Validate protected config derivation before build
         shell: bash
         run: |
@@ -142,3 +148,13 @@ jobs:
           set -euo pipefail
           bash -n tests/staging/integration/production-notifications.sh
           bash tests/staging/integration/production-notifications.sh
+
+      - name: Single Compose first install and restart with ordinary volumes
+        shell: bash
+        env:
+          RCONFIG_INIT_IMAGE: rconfig-custom-ci:portable-init
+        run: |
+          set -euo pipefail
+          docker buildx build --builder default --load --pull=false -f tools/f02/portable/Coordinator.Dockerfile --build-arg RCONFIG_APP_IMAGE="$RCONFIG_APP_IMAGE" -t "$RCONFIG_INIT_IMAGE" tools/f02
+          bash -n tests/staging/integration/portable-first-install.sh
+          bash tests/staging/integration/portable-first-install.sh

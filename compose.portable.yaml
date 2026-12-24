@@ -1,0 +1,420 @@
+# Disposable loopback-only first-install candidate; no host accounts, disk changes or feature activation.
+name: rconfig-v8-custom-portable
+services:
+  init:
+    image: ${RCONFIG_INIT_IMAGE:?Set the reviewed local coordinator image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    read_only: true
+    network_mode: none
+    cap_drop:
+    - ALL
+    cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - FOWNER
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+    entrypoint:
+    - /usr/bin/python3
+    - -E
+    - -s
+    - -B
+    - /var/www/html/rconfig/docker/production/portable_init.py
+    environment:
+      RCONFIG_PORTABLE_LAB_APPROVAL: ${RCONFIG_PORTABLE_LAB_APPROVAL:?Explicit loopback-only-v1 lab approval required}
+      RCONFIG_HTTPS_PORT: ${RCONFIG_HTTPS_PORT:-18443}
+      RCONFIG_TIMEZONE: ${RCONFIG_TIMEZONE:-UTC}
+    volumes:
+    - type: volume
+      source: init_state
+      target: /run/rconfig-init/state
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: app_config
+      target: /run/rconfig-init/config
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: db_auth
+      target: /run/rconfig-init/db
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: redis_auth
+      target: /run/rconfig-init/redis
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: admin_auth
+      target: /run/rconfig-init/admin
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: tls_auth
+      target: /run/rconfig-init/tls
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: db_data
+      target: /run/rconfig-init/db-data
+      read_only: true
+      volume:
+        nocopy: true
+    - type: volume
+      source: redis_data
+      target: /run/rconfig-init/redis-data
+      read_only: true
+      volume:
+        nocopy: true
+    - type: volume
+      source: storage
+      target: /run/rconfig-init/storage
+      read_only: true
+      volume:
+        nocopy: true
+  db:
+    image: ${RCONFIG_DB_IMAGE:?Set the reviewed local MariaDB image reference}
+    pull_policy: never
+    restart: 'no'
+    environment:
+      MARIADB_DATABASE: rconfig
+      MARIADB_USER: rconfig_app
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/mariadb_root_password
+      MARIADB_PASSWORD_FILE: /run/secrets/mariadb_app_password
+    volumes:
+    - db_data:/var/lib/mysql
+    - type: volume
+      source: db_auth
+      target: /run/secrets
+      read_only: true
+      volume:
+        nocopy: true
+    networks:
+    - backend
+    security_opt:
+    - no-new-privileges:true
+    healthcheck:
+      test:
+      - CMD
+      - healthcheck.sh
+      - --connect
+      - --innodb_initialized
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 90s
+    depends_on:
+      init:
+        condition: service_completed_successfully
+  redis:
+    image: ${RCONFIG_REDIS_IMAGE:?Set the reviewed local Redis image reference}
+    pull_policy: never
+    restart: 'no'
+    entrypoint:
+    - /bin/sh
+    - /usr/local/bin/staging-redis-init.sh
+    volumes:
+    - redis_data:/data
+    - type: bind
+      source: ./docker/staging/redis-init.sh
+      target: /usr/local/bin/staging-redis-init.sh
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: volume
+      source: redis_auth
+      target: /run/secrets
+      read_only: true
+      volume:
+        nocopy: true
+    tmpfs:
+    - /run/rconfig-redis:size=1m,mode=0700
+    networks:
+    - backend
+    security_opt:
+    - no-new-privileges:true
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pass=$$(awk '$$1 == "requirepass" { print $$2; exit }' /run/secrets/redis.conf); test -n "$$pass" && REDISCLI_AUTH="$$pass" redis-cli -h 127.0.0.1 ping | grep -qx PONG
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    depends_on:
+      init:
+        condition: service_completed_successfully
+  bootstrap:
+    image: ${RCONFIG_APP_IMAGE:?Set the reviewed local source-built application image}
+    pull_policy: never
+    restart: 'no'
+    user: '1000:33'
+    working_dir: /var/www/html/rconfig
+    entrypoint:
+    - /bin/sh
+    - /var/www/html/rconfig/docker/production/portable-bootstrap.sh
+    stop_signal: SIGTERM
+    read_only: true
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    environment:
+      RCONFIG_PRODUCTION_BOOTSTRAP: production-first-install-v1
+      RCONFIG_PORTABLE_CONFIG: portable-v1
+      RCONFIG_PRODUCTION_BOOTSTRAP_APPROVAL: operator-reviewed-v1
+    volumes:
+    - type: volume
+      source: app_config
+      target: /run/rconfig-config
+      read_only: true
+      volume:
+        nocopy: true
+    - type: volume
+      source: storage
+      target: /var/www/html/rconfig/storage
+      read_only: false
+      volume:
+        nocopy: false
+    - type: volume
+      source: admin_auth
+      target: /run/secrets
+      read_only: true
+      volume:
+        nocopy: true
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+    - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    networks:
+    - backend
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  app:
+    image: ${RCONFIG_APP_IMAGE:?Set the reviewed local source-built application image}
+    pull_policy: never
+    restart: 'no'
+    working_dir: /var/www/html/rconfig
+    entrypoint:
+    - /bin/sh
+    - /var/www/html/rconfig/docker/production/role-entrypoint.sh
+    read_only: true
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    environment:
+      RCONFIG_PRODUCTION_RUNTIME: dormant-v1
+      RCONFIG_PORTABLE_CONFIG: portable-v1
+      RCONFIG_PRODUCTION_HTTPS: direct-v1
+      RCONFIG_HTTPS_BIND_IP: 127.0.0.1
+      RCONFIG_HTTPS_PORT: ${RCONFIG_HTTPS_PORT:-18443}
+    volumes:
+    - type: volume
+      source: app_config
+      target: /run/rconfig-config
+      read_only: true
+      volume:
+        nocopy: true
+    - type: volume
+      source: storage
+      target: /var/www/html/rconfig/storage
+      read_only: false
+      volume:
+        nocopy: true
+    - type: volume
+      source: tls_auth
+      target: /run/secrets
+      read_only: true
+      volume:
+        nocopy: true
+    tmpfs:
+    - /run/apache2:rw,nosuid,nodev,mode=0755
+    - /run/lock/apache2:rw,nosuid,nodev,mode=0755
+    - /tmp:rw,nosuid,nodev,mode=1777
+    - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    networks:
+      backend: {}
+      ingress:
+        gw_priority: 1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+      bootstrap:
+        condition: service_completed_successfully
+    user: 0:0
+    command:
+    - app
+    cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - KILL
+    - NET_BIND_SERVICE
+    - SETGID
+    - SETUID
+    stop_signal: SIGWINCH
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - code=$$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1/); test "$$code" = 200 || test "$$code" = 302
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 20s
+    ports:
+    - target: 8443
+      published: ${RCONFIG_HTTPS_PORT:-18443}
+      host_ip: 127.0.0.1
+      protocol: tcp
+  horizon:
+    image: ${RCONFIG_APP_IMAGE:?Set the reviewed local source-built application image}
+    pull_policy: never
+    restart: 'no'
+    working_dir: /var/www/html/rconfig
+    entrypoint:
+    - /bin/sh
+    - /var/www/html/rconfig/docker/production/role-entrypoint.sh
+    read_only: true
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    environment:
+      RCONFIG_PRODUCTION_RUNTIME: dormant-v1
+      RCONFIG_PORTABLE_CONFIG: portable-v1
+    volumes:
+    - type: volume
+      source: app_config
+      target: /run/rconfig-config
+      read_only: true
+      volume:
+        nocopy: true
+    - type: volume
+      source: storage
+      target: /var/www/html/rconfig/storage
+      read_only: false
+      volume:
+        nocopy: true
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+    - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    networks:
+    - backend
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+      bootstrap:
+        condition: service_completed_successfully
+    user: '1000:33'
+    command:
+    - horizon
+    stop_signal: SIGTERM
+    stop_grace_period: 120s
+    healthcheck:
+      test:
+      - CMD
+      - php
+      - artisan
+      - horizon:status
+      - --no-interaction
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
+  scheduler:
+    image: ${RCONFIG_APP_IMAGE:?Set the reviewed local source-built application image}
+    pull_policy: never
+    restart: 'no'
+    working_dir: /var/www/html/rconfig
+    entrypoint:
+    - /bin/sh
+    - /var/www/html/rconfig/docker/production/role-entrypoint.sh
+    read_only: true
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    environment:
+      RCONFIG_PRODUCTION_RUNTIME: dormant-v1
+      RCONFIG_PORTABLE_CONFIG: portable-v1
+    volumes:
+    - type: volume
+      source: app_config
+      target: /run/rconfig-config
+      read_only: true
+      volume:
+        nocopy: true
+    - type: volume
+      source: storage
+      target: /var/www/html/rconfig/storage
+      read_only: false
+      volume:
+        nocopy: true
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+    - /var/www/html/rconfig/bootstrap/cache:rw,nosuid,nodev,uid=1000,gid=33,mode=0770
+    networks:
+    - backend
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+      bootstrap:
+        condition: service_completed_successfully
+    user: '1000:33'
+    command:
+    - scheduler
+    stop_signal: SIGTERM
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - test "$$(cat /proc/1/comm)" = php && grep -azFxq schedule:work /proc/1/cmdline
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+volumes:
+  init_state: {}
+  app_config: {}
+  db_auth: {}
+  redis_auth: {}
+  admin_auth: {}
+  tls_auth: {}
+  db_data: {}
+  redis_data: {}
+  storage: {}
+networks:
+  backend:
+    driver: bridge
+    internal: true
+  ingress:
+    driver: bridge
+    internal: false
