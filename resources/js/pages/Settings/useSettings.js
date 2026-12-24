@@ -15,6 +15,7 @@ import LogsPanel from "@/pages/Settings/Panels/LogsPanel.vue";
 import UpgradePanel from "@/pages/Settings/Panels/UpgradePanel.vue";
 import UpdatePanel from "@/pages/Settings/Panels/UpdatePanel.vue";
 import RestApiPanel from "@/pages/Settings/Panels/RestApiPanel.vue";
+import PortableSetupPanel from "@/pages/Settings/Panels/PortableSetupPanel.vue";
 import BackupNotificationTemplatesPanel from "@/pages/Settings/Panels/BackupNotificationTemplatesPanel.vue";
 import { useRoute } from "vue-router"; // Import the useRoute from Vue Router
 
@@ -25,6 +26,7 @@ export function useSettings() {
 
   const formComponents = {
     "/settings/system": SystemSettingsPanel,
+    "/settings/portable-setup": PortableSetupPanel,
     "/settings/credentials": CredentialsPanel,
     "/settings/debugging": LoggingDebuggingPanel,
     "/settings/data-migration": DataMigrationPanel,

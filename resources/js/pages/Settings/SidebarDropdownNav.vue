@@ -12,6 +12,10 @@ const sections = computed(() => [
 		openState: ref(false),
 		items: [
 			{
+				title: "Setup Wizard",
+				href: "/settings/portable-setup",
+			},
+			{
 				title: "System",
 				href: "/settings/system",
 			},

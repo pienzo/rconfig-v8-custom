@@ -426,3 +426,50 @@ config, receipt or file inode. No direct run/admission/receipt insertion.
 These are acceptance assertions awaiting hosted execution. The wizard,
 additional feature modes, customer TLS selection, flexible storage
 setup and independent VM validation still follow.
+
+
+## Guided first-run commissioning plan (#438)
+
+PR #437 has now passed the real disposable Laravel/Horizon Managed
+integration (job 159534635659, `PORTABLE_MANAGED_INCOMPLETE_REFUSED=PASS`
+and `PORTABLE_MANAGED_REAL_APP_RECEIPT_AND_RECREATE=PASS`). This confirms
+the portable lab overlay, not a customer's storage or external traffic.
+
+After the dormant install and administrator login, the dashboard link
+or System Settings > Setup Wizard opens three steps: observe resources,
+choose workload and backup modes/notification channels, review and
+download a version-1 JSON commissioning plan. GET
+`/api/settings/portable-setup` and POST
+`/api/settings/portable-setup/plan` are authenticated, admin-only,
+throttled, no-store. Only numeric observations from fixed proc/cgroup
+files and the application storage filesystem are returned; no paths,
+host inventory, secret values or external connections. A cgroup v2 limit
+is used only when the process appears at the mounted namespace root;
+missing/unsupported observations remain unknown. Parent limits and other
+shared-host workloads may be invisible: these are observed ceilings, not
+reserved capacity for the entire stack.
+
+The operator estimates aggregate backups per device/day, device count,
+average file size in KiB and desired history days. Initial storage advice
+is twice the rounded payload estimate plus 5 GiB; not a hard quota,
+database sizing guarantee or deletion policy. A small/medium/large
+resource tier suggests a starting native worker count, never changes
+Horizon. The observed application filesystem is compared with the
+estimate, but the selected Managed/Presence/alternate directory requires
+its own validation. Existing directory selection is an intent, not an
+arbitrary path read or a claim that the bind mount is provisioned.
+Selectable native, Local Presence, Managed SFTP and email/Telegram/
+WhatsApp preserve independent semantics and provider approvals.
+
+The JSON plan has `plan_only: true`, `applied: false`; it is not an
+authorization, Compose overlay or executable configuration. No mutation
+of rules, database, filesystem configuration, runtime gates, TLS, purge,
+credentials or notifications. The subsequent commissioning bridge must
+validate the plan and use restricted Compose/operator authority, without
+giving the web application access to Docker's privileged socket.
+Actual TLS selection, sender enrollment, bind storage validation,
+notification secrets and deployment apply/recovery remain subsequent
+release gates. Added focused PHP/API and Vue tests plus a real authenticated
+HTTPS plan proof in the existing disposable first-install test, including
+preservation of the sealed configuration and DB fingerprint. Hosted
+execution is pending.

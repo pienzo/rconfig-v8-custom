@@ -3,6 +3,8 @@
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('settings')->group(function () {
+    Route::get('/portable-setup', 'PortableSetupController@index')->middleware(['admin', 'throttle:30,1']);
+    Route::post('/portable-setup/plan', 'PortableSetupController@plan')->middleware(['admin', 'throttle:30,1']);
     Route::get('/notification-templates', 'BackupNotificationTemplateController@index');
     Route::get('/whatsapp-template-drafts', 'WhatsAppTemplateDraftController@index');
     Route::post('/whatsapp-template-drafts/preview', 'WhatsAppTemplateDraftController@preview');

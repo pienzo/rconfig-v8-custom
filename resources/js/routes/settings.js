@@ -22,6 +22,12 @@ export default [
     },
   },
   {
+    path: "/settings/portable-setup",
+    name: "settings-portable-setup",
+    component: () => import("@/pages/Settings/Main.vue"),
+    meta: { rbacViewName: "Setting", pageTitleKey: "Settings" },
+  },
+  {
     path: "/settings/start",
     name: "settings-start",
     component: () => import("@/pages/Settings/Main.vue"),

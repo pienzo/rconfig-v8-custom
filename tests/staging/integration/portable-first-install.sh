@@ -106,6 +106,40 @@ PY
 test "$(cat "$fixture/redirect")" = "302 $origin/dashboard"
 test "$(web -b "$fixture/cookies" -o /dev/null -w '%{http_code}' "$origin/dashboard")" = 200
 echo "PORTABLE_AUTHENTICATED_DASHBOARD=PASS"
+# The wizard uses the same real authenticated HTTPS session as the dashboard.
+test "$(web -H 'Accept: application/json' -o /dev/null -w '%{http_code}' "$origin/api/settings/portable-setup")" = 401
+test "$(web -b "$fixture/cookies" -c "$fixture/cookies" -o "$fixture/setup.html" -w '%{http_code}' "$origin/settings/portable-setup")" = 200
+python3 - "$fixture/setup.html" "$fixture/setup-headers" <<'PYCSRF'
+from html.parser import HTMLParser
+from pathlib import Path
+import sys
+class Parser(HTMLParser):
+    token=None
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=="meta" and a.get("name")=="csrf-token":
+            self.token=a.get("content")
+p=Parser()
+p.feed(Path(sys.argv[1]).read_text())
+assert p.token and p.token.isalnum()
+Path(sys.argv[2]).write_text("X-CSRF-TOKEN: "+p.token+"\nAccept: application/json\nContent-Type: application/json\n")
+PYCSRF
+test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H 'Accept: application/json' -o "$fixture/resources.json" -w '%{http_code}' "$origin/api/settings/portable-setup")" = 200
+test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d '{"devices":12,"backups_per_device_per_day":1,"average_backup_kib":256,"retention_days":90,"storage":"named_volume","backup_modes":["native","local_presence","managed_sftp"],"notification_channels":["email","telegram","whatsapp"]}' -o "$fixture/commissioning-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
+python3 - "$fixture/resources.json" "$fixture/commissioning-plan.json" <<'PYPLAN'
+import json,sys
+resources,plan=(json.load(open(name)) for name in sys.argv[1:])
+assert resources["runtime"]=={"managed":False,"local_presence":False,"automatic_notifications":False}
+assert "application_storage_free_mib" in resources["resources"]
+assert plan["version"]==1 and plan["plan_only"] is True and plan["applied"] is False
+assert plan["workload"]["backup_modes"]==["native","local_presence","managed_sftp"]
+assert plan["recommendation"]["estimated_payload_mib"]==270
+assert plan["recommendation"]["suggested_backup_space_mib"]==5660
+assert plan["recommendation"]["selected_storage_requires_separate_check"] is True
+PYPLAN
+test "$before" = "$(fingerprints)"
+test "$db_before" = "$(dbfingerprint)"
+echo "PORTABLE_SETUP_GUIDED_PLAN=PASS"
 dc down --timeout 120
 start
 dc logs --no-color init | grep -q 'PORTABLE_INIT=EXISTING'
