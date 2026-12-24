@@ -1,0 +1,83 @@
+import { mount, flushPromises } from "@vue/test-utils";
+import { beforeEach, expect, test, vi } from "vitest";
+import axios from "axios";
+import PortableSetupPanel from "../PortableSetupPanel.vue";
+
+vi.mock("axios", () => ({
+    default: { get: vi.fn(), post: vi.fn() },
+}));
+
+const facts = {
+    resources: {
+        cpu_affinity_millicores: 4000,
+        cpu_visible_ceiling_millicores: 2000,
+        memory_visible_ceiling_mib: 4096,
+        memory_visible_available_mib: 4096,
+        application_storage_free_mib: 51200,
+    },
+    runtime: { managed: false, local_presence: false, automatic_notifications: false },
+};
+function button(wrapper, label) {
+    return wrapper.findAll("button").find((item) => item.text() === label);
+}
+beforeEach(() => {
+    vi.resetAllMocks();
+    axios.get.mockResolvedValue({ data: facts });
+});
+test("reads resources, selects multiple modes and reviews an unapplied plan", async () => {
+    axios.post.mockImplementation(async (_url, workload) => ({
+        data: {
+            version: 1, applied: false, plan_only: true, workload: { ...workload },
+            recommendation: {
+                resource_tier: "compact", native_workers_per_supervisor_hint: 2,
+                estimated_payload_mib: 225, suggested_backup_space_mib: 5570,
+                application_storage_comparison: "above_estimate",
+            },
+        },
+    }));
+    const wrapper = mount(PortableSetupPanel);
+    await flushPromises();
+    expect(axios.get).toHaveBeenCalledWith("/api/settings/portable-setup");
+    expect(wrapper.text()).toContain("2 vCPU");
+    await button(wrapper, "Avanti").trigger("click");
+    await wrapper.find('input[value="managed_sftp"]').setValue(true);
+    await wrapper.find("select").setValue("existing_directory");
+    await wrapper.find('input[value="telegram"]').setValue(true);
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+    expect(axios.post).toHaveBeenCalledWith("/api/settings/portable-setup/plan", expect.objectContaining({
+        backup_modes: ["native", "managed_sftp"],
+        storage: "existing_directory",
+        notification_channels: ["telegram"],
+    }));
+    expect(wrapper.text()).toContain("Piano non applicato");
+    expect(wrapper.text()).toContain("Compatto");
+    expect(button(wrapper, "Scarica piano JSON").exists()).toBe(true);
+    await button(wrapper, "Modifica").trigger("click");
+    expect(wrapper.find("form").exists()).toBe(true);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+});
+test("a forbidden resource request shows no workload form or plan", async () => {
+    axios.get.mockRejectedValue({ response: { status: 403 } });
+    const wrapper = mount(PortableSetupPanel);
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("amministratori");
+    expect(button(wrapper, "Avanti").attributes("disabled")).toBeDefined();
+    expect(axios.post).not.toHaveBeenCalled();
+    wrapper.unmount();
+});
+test("unknown measurements remain unknown and invalid input cannot show an applied plan", async () => {
+    axios.get.mockResolvedValue({ data: { resources: {}, runtime: facts.runtime } });
+    axios.post.mockRejectedValue({ response: { status: 422 } });
+    const wrapper = mount(PortableSetupPanel);
+    await flushPromises();
+    expect(wrapper.text()).toContain("Non rilevabile");
+    await button(wrapper, "Avanti").trigger("click");
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("Controlla");
+    expect(wrapper.find("form").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("Scarica piano JSON");
+    wrapper.unmount();
+});

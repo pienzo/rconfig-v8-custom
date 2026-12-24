@@ -82,6 +82,11 @@ const sections = computed(() => [
     openState: systemManagementIsOpen,
     items: [
       {
+        title: "Setup Wizard",
+        href: "/settings/portable-setup",
+        icon: Settings,
+      },
+      {
         title: "System",
         href: "/settings/system",
         icon: Settings,

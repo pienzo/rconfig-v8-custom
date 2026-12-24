@@ -12,6 +12,9 @@ const { fetchSysinfo, fetchConfiginfo, fetchHealth, fetchLatestDevices, sysinfo,
 
 defineProps({});
 
+// The link is a convenience; the API independently enforces the Admin role.
+const isAdmin = document.querySelector('meta[name="user-role"]')?.content.toLowerCase() === "admin";
+
 onMounted(() => {
 	fetchSysinfo();
 	fetchConfiginfo();
@@ -23,6 +26,10 @@ onMounted(() => {
 <template>
 	<main class="flex flex-col flex-1 gap-4 p-6 dark:bg-rcgray-900">
 		<NewsletterModal />
+		<div v-if="isAdmin" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3">
+			<span class="text-sm font-medium">Setup Wizard</span>
+			<RouterLink to="/settings/portable-setup" class="rounded bg-blue-700 px-3 py-2 text-sm text-white">Configure rConfig</RouterLink>
+		</div>
 		<!-- Main Dashboard Grid -->
 		<div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
 			<!-- Primary Stats - Full Width on Mobile, 8 cols on XL -->
