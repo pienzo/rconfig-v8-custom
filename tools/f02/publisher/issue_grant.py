@@ -15,9 +15,14 @@ import secrets
 import stat
 import sys
 
-from publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read,
-                     decode, directory, exists, own_fd, rename_exclusive,
-                     require, root_fd, valid_grant, window, write_all)
+if __package__:
+    from .publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read,
+                         decode, directory, exists, own_fd, rename_exclusive,
+                         require, root_fd, valid_grant, window, write_all)
+else:
+    from publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read,
+                         decode, directory, exists, own_fd, rename_exclusive,
+                         require, root_fd, valid_grant, window, write_all)
 
 
 def validate_scope(scope):

@@ -17,10 +17,16 @@ import stat
 import subprocess
 import sys
 
-from issue_grant import issue, load_bindings, validate_scope
-from publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read, decode,
-                     directory, exists, own_fd, rename_exclusive, require,
-                     root_fd, valid_grant, window, write_all)
+if __package__:
+    from .issue_grant import issue, load_bindings, validate_scope
+    from .publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read, decode,
+                         directory, exists, own_fd, rename_exclusive, require,
+                         root_fd, valid_grant, window, write_all)
+else:
+    from issue_grant import issue, load_bindings, validate_scope
+    from publish import (MAX_FILE, MAX_RECORD, Refused, basename, bounded_read, decode,
+                         directory, exists, own_fd, rename_exclusive, require,
+                         root_fd, valid_grant, window, write_all)
 
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
@@ -173,7 +179,8 @@ def authorized_grant(path, reader, run, device, filename, expected_rule=None, ca
         private_delivery(path, response, groups[device])
 
 
-def publish_and_admit(path, reader, run, capacity_check=None):
+def publish_and_admit(path, reader, run, capacity_check=None, *,
+                      python_executable="/usr/bin/python3", pass_fds=()):
     require(os.geteuid() == 0 and type(run) is int and run > 0)
     with contextlib.ExitStack() as stack:
         root = root_fd(stack, path)
@@ -189,10 +196,11 @@ def publish_and_admit(path, reader, run, capacity_check=None):
         if capacity_check is not None:
             # Conservative even for a recovery with a persisted private copy.
             capacity_check(grant["max_bytes"], publication=grant["max_bytes"])
-        proof = command(["/usr/bin/python3", "-E", "-s", "-B",
+        proof = command([python_executable, "-E", "-s", "-B",
                          str(Path(__file__).with_name("publish.py").resolve()), path, str(run)],
                         timeout=120, user=config["publisher_uid"], group=config["publisher_gid"],
-                        extra_groups=[groups[grant["device"]], grant["reader_gid"]])
+                        extra_groups=[groups[grant["device"]], grant["reader_gid"]],
+                        **({"pass_fds": pass_fds} if pass_fds else {}))
         require(re.fullmatch(rb"[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+\n", proof))
         window(grant)
         response = reader("admit-publication", proof)
