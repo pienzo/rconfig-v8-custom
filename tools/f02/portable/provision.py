@@ -8,6 +8,7 @@ of regenerating cryptographic identities or overwriting existing state.
 import base64
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,26 @@ RUNTIME = Path("/run/rconfig-f02")
 PUBLISHER = 60000
 MAX_INPUT = 1024 * 1024
 MAX_DEVICES = 1000
+INGRESS_APPROVAL = "network-ingress-v1"
+INGRESS_APPROVAL_VAR = "RCONFIG_PORTABLE_MANAGED_INGRESS_APPROVAL"
+INGRESS_BIND_VAR = "RCONFIG_SFTP_BIND_IP"
+INGRESS_PORT_VAR = "RCONFIG_SFTP_PORT"
+
+
+def ingress_selection(env):
+    # No implicit LAN exposure from a port number or Compose's default
+    # address. The same contract is enforced on the operator CLI and by
+    # the SFTP service before starting sshd.
+    if INGRESS_APPROVAL_VAR not in env and INGRESS_BIND_VAR not in env:
+        return None
+    require(env.get(INGRESS_APPROVAL_VAR) == INGRESS_APPROVAL)
+    literal, port = env.get(INGRESS_BIND_VAR, ""), env.get(INGRESS_PORT_VAR, "")
+    address = ipaddress.IPv4Address(literal)
+    require(str(address) == literal and 0 < address.packed[0] < 224
+            and not address.is_loopback
+            and re.fullmatch(r"[1-9][0-9]{0,4}", port) is not None
+            and int(port) <= 65535)
+    return literal, port
 
 
 def serialized(data):
@@ -370,6 +391,7 @@ def main():
     require(os.environ.get("RCONFIG_PORTABLE_MANAGED_APPROVAL") == "managed-loopback-v1")
     if operation == "sftp":
         require(len(sys.argv) == 2)
+        ingress_selection(os.environ)
         policy = stored_policy(RUNTIME)
         verify_runtime(RUNTIME, policy)
         accounts(policy, publisher=False)

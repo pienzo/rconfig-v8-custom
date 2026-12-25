@@ -17,7 +17,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools/f02"))
-from portable.provision import MAX_INPUT, parse as parse_enrollment
+from portable.provision import (MAX_INPUT, parse as parse_enrollment, ingress_selection,
+                                INGRESS_APPROVAL, INGRESS_APPROVAL_VAR, INGRESS_BIND_VAR, INGRESS_PORT_VAR)
 from publisher.publish import Refused as EnrollmentRefused
 import portable_tls
 from provision import Refused as TLSRefused
@@ -25,6 +26,7 @@ from provision import Refused as TLSRefused
 BASE = "compose.portable.yaml"
 TRUSTED_TLS = "compose.portable-trusted-tls.yaml"
 OVERLAY = "compose.portable-managed.yaml"
+MANAGED_INGRESS = "compose.portable-managed-ingress.yaml"
 NATIVE = "compose.portable-native.yaml"
 PRESENCE = "compose.portable-presence.yaml"
 NOTIFICATIONS = "compose.portable-notifications.yaml"
@@ -146,6 +148,7 @@ def environment(managed=True, source=None, storage=None):
     else:
         for name in portable_tls.VARS:
             env.pop(name, None)
+    managed_ingress(env)
     for name in IMAGE_VARS if managed else IMAGE_VARS[:-1]:
         value = env.get(name, "")
         demand(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_@-]{0,255}", value), "missing or invalid reviewed image reference")
@@ -156,6 +159,13 @@ def environment(managed=True, source=None, storage=None):
     for logical, path in (storage or {}).items():
         env[STORAGE_VARS[logical]] = str(path)
     return env
+
+
+def managed_ingress(env):
+    try:
+        return ingress_selection(env)
+    except (EnrollmentRefused, ValueError, TypeError):
+        raise Refused("invalid explicit Managed SFTP network endpoint") from None
 
 
 def overlaps(a, b):
@@ -253,6 +263,7 @@ class Stack:
         self.project = project
         self.env = env
         self.notifications = notifications
+        self.sftp_ingress = managed_ingress(env)
         self.source = Path(env["RCONFIG_PRESENCE_SOURCE"]) if "RCONFIG_PRESENCE_SOURCE" in env else None
         self.storage = storage_paths(*(Path(env[STORAGE_VARS[k]]) if STORAGE_VARS[k] in env else None
                                        for k in ("storage", "managed_data")), self.source)
@@ -270,6 +281,8 @@ class Stack:
         self.managed = self.prefix + ["-f", str(ROOT / OVERLAY)]
         if "managed_data" in self.storage:
             self.managed += ["-f", str(ROOT / STORAGE_OVERLAYS["managed_data"])]
+        if self.sftp_ingress is not None:
+            self.managed += ["-f", str(ROOT / MANAGED_INGRESS)]
 
     def command(self, args, stage, data=None, timeout=60):
         # Do not echo arbitrary Docker errors/configuration (may contain secrets).
@@ -393,6 +406,8 @@ class Stack:
                        "unexpected extra notification volume mount")
             ports = service.get("ports", [])
             bind = self.env["RCONFIG_HTTPS_BIND_IP"] if self.tls_source is not None and name == "app" else "127.0.0.1"
+            if name == "sftp" and self.sftp_ingress is not None:
+                bind = self.sftp_ingress[0]
             demand((name in ("app", "sftp") and len(ports) == 1 and ports[0]["host_ip"] == bind)
                    or (name not in ("app", "sftp") and not ports), "unexpected published ports")
             if self.tls_source is not None and name == "app":
@@ -401,6 +416,17 @@ class Stack:
                        and all(service["environment"].get(k) == self.env[k]
                                for k in ("RCONFIG_HTTPS_BIND_IP", "RCONFIG_HTTPS_PORT")),
                        "unexpected trusted HTTPS binding")
+            if name == "sftp" and self.sftp_ingress is not None:
+                address, port = self.sftp_ingress
+                demand(ports[0]["target"] == 2222 and str(ports[0]["published"]) == port
+                       and ports[0]["protocol"] == "tcp"
+                       and all(service["environment"].get(k) == v for k, v in
+                               ((INGRESS_APPROVAL_VAR, INGRESS_APPROVAL),
+                                (INGRESS_BIND_VAR, address), (INGRESS_PORT_VAR, port))),
+                       "unexpected Managed SFTP network binding")
+                app_port = services["app"]["ports"][0]
+                demand((app_port["host_ip"], str(app_port["published"])) != (address, port),
+                       "HTTPS and SFTP endpoints collide")
         # Only the two reviewed data volumes may use the exact local bind driver.
         for name, volume in config["volumes"].items():
             demand(volume.get("name") == self.project + "_" + name
@@ -561,6 +587,11 @@ class Stack:
                            {"8443/tcp": [{"HostIp": self.env["RCONFIG_HTTPS_BIND_IP"],
                                           "HostPort": self.env["RCONFIG_HTTPS_PORT"]}]},
                            "existing trusted HTTPS binding differs")
+            if service == "sftp" and self.sftp_ingress is not None:
+                address, port = self.sftp_ingress
+                demand(row["HostConfig"]["PortBindings"] ==
+                       {"2222/tcp": [{"HostIp": address, "HostPort": port}]},
+                       "existing Managed SFTP network binding differs")
             for mount in config["services"][service].get("volumes", []):
                 v = actual[mount["target"]]
                 demand(v["Type"] == mount["type"] and v["RW"] == (not mount.get("read_only", False)),
