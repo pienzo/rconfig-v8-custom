@@ -5,7 +5,12 @@
 **Checkpoint:** 2026-12-25  
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #447 merged after 5/5 workflows and 11/11 jobs PASS, including sealed portable notification commissioning with real scheduled email worker against closed loopback SMTP. Issue #448 adds optional writable bind-backed named volumes for Core and Managed data; actual Docker validation pending. Release gate #424 remains open for trusted TLS, unified first-run onboarding, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
+**Current gate:** PR #449 merged after 5/5 workflows and 11/11 jobs PASS, including ordinary and bind-backed portable storage with all backup modes and notification worker. Issue #450 proposes a trusted HTTPS fresh-install profile. Release gate #424 remains open for hosted trusted TLS acceptance, certificate lifecycle, explicit Managed SFTP ingress, unified onboarding, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
+
+## 2026-12-25 — Portable storage accepted; trusted HTTPS candidate (#450)
+
+- PR #449 exact head `20acc5925fe8c2dba7455420dac1e828261e9d61`: **5/5 workflows, 11/11 jobs PASS** ([production bootstrap #51830363307](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51830363307)). Fast job 160237524715 proved 11 focused storage tests and actual Compose hashes; first-install job 160237714623 proved `PORTABLE_BIND_ALL_BACKUP_MODES_AND_NOTIFICATIONS=PASS` and `PORTABLE_BIND_STORAGE_DATA_PRESERVED=PASS`. PHP 2451 passed / 12 skipped, supplemental 5 passed; Vitest 521/521. Squash merge `c19c3afe45894d97c03230d83468d7b8ab1e36f2`; all 12 changed blobs matched the exact tested head, tree `0cb9f0475caf563436e7a20b2ae7d2a951da8663`.
+- Issue #450: optional direct trusted TLS profile for a new portable install, with reviewed private certificate directory, immutable seal, explicit HTTPS origin and IPv4 bind. Offline verification and source refusal before initializer writes; CA not installed globally, no host changes, no automatic certificate renewal or existing-project conversion. All portable commissioning combinations retain the same source/overlay; Managed SFTP stays loopback-only. Local 64 portable tests pass, nine root-dependent cases skipped locally; actual Compose replacement and the second full bind-backed install with synthetic CA are required in hosted CI. No customer data, VM changes or release approval.
 
 
 

@@ -12,6 +12,8 @@ import tempfile
 
 from provision import Refused, generate_files, sync_directory, validate_origin, validate_timezone, write_exclusive
 
+import portable_tls
+
 ROOT = Path("/run/rconfig-init")
 DIRS = {"state": (0o700, 0), "config": (0o750, 33), "db": (0o700, 0),
         "redis": (0o700, 0), "admin": (0o750, 33), "tls": (0o700, 0)}
@@ -85,7 +87,7 @@ def inventory(path):
     return result
 
 
-def initialize(root, origin, timezone, fresh_data, sealed_data=lambda: None):
+def initialize(root, origin, timezone, fresh_data, sealed_data=lambda: None, trusted=None):
     require(os.geteuid() == 0)
     validate_origin(origin)
     validate_timezone(timezone)
@@ -116,6 +118,8 @@ def initialize(root, origin, timezone, fresh_data, sealed_data=lambda: None):
             checked_path(state / "sealed.json", 0o400, 0)
             require((state / "attempt").read_text() == "portable-init-v1\n")
             expected = {"version": 1, "origin": origin, "timezone": timezone, "files": signature(root)}
+            if trusted is not None:
+                expected["trusted_tls"] = trusted["seal"]
             require(json.loads((state / "sealed.json").read_text()) == expected)
             sealed_data()
             return "existing"
@@ -134,10 +138,18 @@ def initialize(root, origin, timezone, fresh_data, sealed_data=lambda: None):
                 contents, expected_mode, expected_gid = generated[source]
                 require((expected_mode, expected_gid) == (mode, gid))
                 write_exclusive(root / name, contents, mode, (0, gid))
-        generate_tls(root)
+        if trusted is None:
+            generate_tls(root)
+        else:
+            for name, content in (("tls/rconfig_https_chain", trusted["chain"]),
+                                  ("tls/rconfig_https_key", trusted["key"])):
+                _, mode, gid = FILES[name]
+                write_exclusive(root / name, content, mode, (0, gid))
         for folder in DIRS:
             sync_directory(root / folder)
         sealed = {"version": 1, "origin": origin, "timezone": timezone, "files": signature(root)}
+        if trusted is not None:
+            sealed["trusted_tls"] = trusted["seal"]
         write_exclusive(state / "sealed.json", json.dumps(sealed, sort_keys=True) + "\n", 0o400, (0, 0))
         sync_directory(state)
         return "created"
@@ -163,9 +175,11 @@ def require_installed_data(root):
     require(stats[0] == stats[1])
 
 
-def validate_mounts():
+def validate_mounts(trusted=False):
     expected = {str(ROOT / name): "rw" for name in DIRS}
     expected.update({str(ROOT / name): "ro" for name in ("db-data", "redis-data", "storage")})
+    if trusted:
+        expected[portable_tls.TARGET] = "ro"
     found = {}
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         fields = line.split()
@@ -182,19 +196,26 @@ def validate_mounts():
 
 def main():
     try:
-        require(os.environ.get("RCONFIG_PORTABLE_LAB_APPROVAL") == "loopback-only-v1")
+        approval = os.environ.get("RCONFIG_PORTABLE_LAB_APPROVAL")
+        require(approval in ("loopback-only-v1", portable_tls.APPROVAL))
         port = os.environ.get("RCONFIG_HTTPS_PORT", "18443")
-        origin = validate_origin("https://127.0.0.1:" + port)
-        require(int(port) >= 1024)
+        trusted = None
+        validate_mounts(approval == portable_tls.APPROVAL)
+        if approval == portable_tls.APPROVAL:
+            origin = os.environ["RCONFIG_PORTABLE_TLS_ORIGIN"]
+            trusted = portable_tls.bundle(Path(portable_tls.TARGET), origin, os.environ["RCONFIG_HTTPS_BIND_IP"], port)
+        else:
+            require(not any(k in os.environ for k in portable_tls.VARS))
+            origin = validate_origin("https://127.0.0.1:" + port)
+            require(int(port) >= 1024)
         def fresh_data():
             require(not any((ROOT / "db-data").iterdir()) and not any((ROOT / "redis-data").iterdir()))
             actual = inventory(ROOT / "storage")
             require(not actual or actual == inventory(Path("/usr/local/share/rconfig/storage-skeleton")))
-        validate_mounts()
         result = initialize(ROOT, origin, os.environ.get("RCONFIG_TIMEZONE", "UTC"), fresh_data,
-                            lambda: require_installed_data(ROOT))
+                            lambda: require_installed_data(ROOT), trusted=trusted)
         print("PORTABLE_INIT=" + result.upper())
-    except (Refused, OSError, ValueError, subprocess.SubprocessError):
+    except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError):
         print("PORTABLE_INIT=REFUSED; preserve configuration and review recovery", file=sys.stderr)
         return 1
     return 0

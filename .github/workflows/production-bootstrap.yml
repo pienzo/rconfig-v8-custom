@@ -58,6 +58,7 @@ jobs:
       - name: Test portable initializer with real ownership and refusal cases
         run: |
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_init.py -v
+          sudo python3 -B -m unittest discover -s docker/production -p test_portable_tls.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_presence_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
@@ -164,6 +165,35 @@ jobs:
           print("PORTABLE_WRITABLE_STORAGE_COMPOSE_HASHES=PASS")
           print("PORTABLE_COMMISSION_COMPOSE_HASH_CLI=PASS")
           PYHASH
+          tls_dir="$(mktemp -d)"
+          sudo chown root:root "$tls_dir"
+          trap 'sudo rmdir "$tls_dir"' EXIT
+          RCONFIG_PORTABLE_TLS_SOURCE="$tls_dir" PYTHONPATH=docker/production python3 -B - <<'PYTLS'
+          import os
+          from itertools import product
+          from pathlib import Path
+          import portable_commission as pc
+          for m, n, p, notify in product((False, True), repeat=4):
+              env = pc.environment(m, Path("/tmp/rconfig-presence-ci") if p else None) | {
+                  "RCONFIG_PORTABLE_LAB_APPROVAL": "trusted-tls-v1",
+                  "RCONFIG_PORTABLE_TLS_SOURCE": os.environ["RCONFIG_PORTABLE_TLS_SOURCE"],
+                  "RCONFIG_PORTABLE_TLS_ORIGIN": "https://rconfig-ci.example.invalid:28443",
+                  "RCONFIG_HTTPS_BIND_IP": "192.0.2.23",
+                  "RCONFIG_HTTPS_PORT": "28443",
+              }
+              if notify:
+                  env |= {"RCONFIG_PORTABLE_NOTIFICATION_APPROVAL": "notifications-loopback-v1",
+                          "RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME": "managed_config" if m else "app_config"}
+              stack = pc.Stack("rconfig-portable-hash-ci", env, notifications=notify)
+              cfg = stack.config(m, n, p)
+              services = cfg["services"]
+              assert len(services["app"]["ports"]) == 1
+              assert services["app"]["ports"][0]["host_ip"] == "192.0.2.23"
+              assert all(sum(v["target"] == "/run/rconfig-init/tls-input" for v in s.get("volumes", [])) ==
+                         int(name == "init") for name, s in services.items())
+              assert set(stack.hashes(m, n, p)) == pc.BASE_SERVICES | (set(pc.ROLES) if m else set())
+          print("PORTABLE_TRUSTED_TLS_COMPOSE_HASHES=PASS")
+          PYTLS
       - name: Validate protected config derivation before build
         shell: bash
         run: |
