@@ -822,11 +822,10 @@ addresses**. Only the serving chain and private key are copied into the existing
 protected TLS volume; only Apache consumes that volume. The supplied CA is
 not installed in the container or host trust store. Clients must independently
 trust the issuing CA. TLS profile, bind and input digests are part of the
-immutable first-install seal; a changed input on reinitialization refuses
+first-install seal; a changed input on ordinary reinitialization refuses
 rather than overwriting secrets. Existing self-signed deployments are not
-converted and certificate rotation/expiry recovery needs a separately
-reviewed procedure. Managed SFTP remains explicitly loopback-only in this
-candidate; native, Presence and notifications retain their existing profiles.
+converted. For an existing trusted installation, use the explicit offline
+renewal below. Native, Presence and notifications retain their existing profiles.
 No production authorization is implied. Hosted CI must prove actual Compose
 port replacement, certificate refusal and authenticated HTTPS with a
 disposable CA (the second, bind-backed install reuses the full mode tests).
@@ -880,3 +879,91 @@ uses the existing project bridge gateway and an independent synthetic
 SFTP client (never the public host address), strict host-key verification,
 wrong-key/wildcard/refused-rebind checks, a complete real backup receipt,
 recreation and all four selected feature groups.
+
+
+## Explicit offline trusted HTTPS renewal (#454)
+
+The trusted profile supports replacement of the serving certificate and key
+without reseeding credentials or reinstalling the stack. The origin, timezone,
+bind address, port, Compose project, image and all storage/profile selections
+must remain unchanged. No ACME client, automatic certificate acquisition, global
+CA installation, hostname migration or lab-to-trusted conversion is included.
+The new certificate must be currently valid for the existing origin and match
+the supplied key and approved CA. An expired *old* certificate does not prevent
+this workflow, provided the existing seal and data are intact.
+
+Use the reviewed local Compose configuration and images containing the renewal
+implementation. Take a consistent checkpoint of the installed state, secrets
+(including TLS and initializer state), data volumes and previous private
+certificate material before starting. Use the same private source directory
+and replace its three input files with the reviewed new material, preserving
+the exact permissions documented above. Do not mix in extra files; never
+publish the input or checkpoint. Change client trust independently if the CA
+changes.
+
+Below, `dc` denotes the operator's **existing** Docker Compose command with the
+exact project name, env-file and complete selected overlay list, not a second
+installation. First run the read-only configuration and renewal checks:
+
+```sh
+dc config --quiet
+dc run --rm --no-deps -T init --check-tls-rotation
+```
+
+`READY` means the input is valid and a change is needed; `RESUME` indicates an
+interrupted journal; `EXISTING` means the canonical TLS material is unchanged.
+Every refusal must be investigated without deleting any volumes. The check
+does not modify the installed data or prove that the serving app is stopped.
+
+Plan a short HTTPS maintenance window. Capture the original app container
+identity and stop only the app (do not use `down`, remove volumes, or start a
+second project). Confirm it exited cleanly and that no running container
+consumes the project's TLS volume. Stop concurrent Compose operations and
+ensure exclusive operator access to this project throughout maintenance.
+For example, in the same shell after defining `dc`:
+
+```sh
+app_id="$(dc ps -q app)"
+test -n "$app_id"
+tls_volume="$(docker inspect --format '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/run/secrets")}}{{.Name}}{{end}}{{end}}' "$app_id")"
+```
+
+Use the TLS volume name from the actual app mount in `docker inspect` (see
+`tls_auth` in the Compose configuration); verify that it is the reviewed
+project volume. Then stop the app and confirm that the selected TLS volume has
+no running consumers. If resuming after a failed attempt, identify the
+original stopped app with `dc ps -aq app`.
+
+```sh
+dc stop -t 120 app
+test "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$app_id")" = 'exited 0'
+test -n "$tls_volume"
+test -z "$(docker ps -q --filter "volume=$tls_volume")"
+```
+
+Only after those checks pass, apply and verify the updated seal:
+
+```sh
+dc run --rm --no-deps -T -e RCONFIG_PORTABLE_TLS_ROTATION_APPROVAL=offline-rotate-v1 init --rotate-tls
+dc run --rm --no-deps -T init
+dc up -d --no-deps --wait --wait-timeout 180 app
+```
+
+Expected results are `PORTABLE_TLS_ROTATION=ROTATED` (or `EXISTING` for a repeat)
+and `PORTABLE_INIT=EXISTING`. Confirm the exact original app container is
+healthy, the other roles were not restarted, and HTTPS presents the newly
+approved certificate with client-side trust and hostname verification. Verify
+authenticated access. Do not restart the app if any rotation or seal check
+refuses.
+
+The networkless initializer holds its existing exclusive lock; a durable
+journal records the old and new **digests**, not private key contents. Each
+serving file is replaced via a same-directory atomic rename and the seal is
+updated last. Ordinary initialization refuses an in-progress transaction. If
+interrupted, keep the app stopped and the identical reviewed input, repeat
+the check and explicitly approved apply. Unrelated credential drift, changed
+endpoint, wrong input or unexpected files refuse. A corrupt journal or missing
+data requires reviewed checkpoint recovery, not manual seal editing.
+The offline stop and consumer checks are operator responsibilities (the
+initializer deliberately has no Docker socket or host access). No change is
+authorized to a customer deployment by this candidate.

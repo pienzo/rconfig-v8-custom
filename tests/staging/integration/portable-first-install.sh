@@ -60,7 +60,7 @@ if [ "$storage_mode" = bind ]; then
     sudo install -o root -g root -m 0444 "$fixture/ca.pem" "$RCONFIG_PORTABLE_TLS_SOURCE/ca.pem"
     sudo install -o root -g root -m 0444 "$fixture/server.pem" "$RCONFIG_PORTABLE_TLS_SOURCE/fullchain.pem"
     sudo install -o root -g root -m 0400 "$fixture/server.key" "$RCONFIG_PORTABLE_TLS_SOURCE/privkey.pem"
-    rm -- "$fixture/ca.key" "$fixture/server.key"
+    rm -- "$fixture/server.key"
     base_overlay+=(-f compose.portable-trusted-tls.yaml)
     python3 -B docker/production/portable_storage.py --project "$project" "${app_args[@]}" "${managed_args[@]}" --check | grep -Fx 'PORTABLE_STORAGE_PREFLIGHT=PASS (no changes)'
     # Strong negative evidence: no bind target can alias a different root.
@@ -183,6 +183,51 @@ test "$(web -b "$fixture/cookies" -o /dev/null -w '%{http_code}' "$origin/dashbo
 echo "PORTABLE_AUTHENTICATED_DASHBOARD=PASS"
 if [ "$storage_mode" = bind ]; then
     echo 'PORTABLE_TRUSTED_TLS_AUTHENTICATION=PASS'
+    # Renew the reviewed certificate at the same origin. The serving app is
+    # offline during replacement; DB, Redis, worker and scheduler stay running.
+    openssl req -newkey rsa:2048 -nodes -subj '/CN=rconfig-ci.example.invalid' \
+        -keyout "$fixture/renew.key" -out "$fixture/renew.csr" >/dev/null 2>&1
+    openssl x509 -req -in "$fixture/renew.csr" -CA "$fixture/ca.pem" -CAkey "$fixture/ca.key" \
+        -CAcreateserial -days 2 -extfile "$fixture/extensions" -out "$fixture/renew.pem" >/dev/null 2>&1
+    rm -- "$fixture/ca.key"
+    app_id="$(dc ps -q app)"
+    others="$(dc ps -q db redis horizon scheduler | sort)"
+    # A new key with the old certificate must refuse without changing secrets.
+    sudo install -o root -g root -m 0400 "$fixture/renew.key" "$RCONFIG_PORTABLE_TLS_SOURCE/privkey.pem"
+    if dc run --rm --no-deps -T init --check-tls-rotation; then exit 1; fi
+    test "$before" = "$(fingerprints)"
+    sudo install -o root -g root -m 0444 "$fixture/renew.pem" "$RCONFIG_PORTABLE_TLS_SOURCE/fullchain.pem"
+    rm -- "$fixture/renew.key"
+    dc run --rm --no-deps -T init --check-tls-rotation | grep -Fx 'PORTABLE_TLS_ROTATION=READY'
+    if dc run --rm --no-deps -T init; then exit 1; fi
+    test "$before" = "$(fingerprints)"
+    dc stop -t 120 app
+    test "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$app_id")" = 'exited 0'
+    if dc run --rm --no-deps -T init --rotate-tls; then exit 1; fi
+    test "$before" = "$(fingerprints)"
+    dc run --rm --no-deps -T -e RCONFIG_PORTABLE_TLS_ROTATION_APPROVAL=offline-rotate-v1 init --rotate-tls |
+        grep -Fx 'PORTABLE_TLS_ROTATION=ROTATED'
+    renewed="$(fingerprints)"
+    test "$renewed" != "$before"
+    test "$(printf '%s\n' "$renewed" | grep -v /tls/)" = "$(printf '%s\n' "$before" | grep -v /tls/)"
+    dc run --rm --no-deps -T -e RCONFIG_PORTABLE_TLS_ROTATION_APPROVAL=offline-rotate-v1 init --rotate-tls |
+        grep -Fx 'PORTABLE_TLS_ROTATION=EXISTING'
+    test "$renewed" = "$(fingerprints)"
+    dc run --rm --no-deps -T init | grep -Fx 'PORTABLE_INIT=EXISTING'
+    dc up -d --no-deps --wait --wait-timeout 180 app
+    test "$(dc ps -q app)" = "$app_id"
+    test "$(dc ps -q db redis horizon scheduler | sort)" = "$others"
+    test "$db_before" = "$(dbfingerprint)"
+    dc exec -T app cat /run/secrets/rconfig_https_chain >"$fixture/served-renewed.pem"
+    cmp "$fixture/served-renewed.pem" "$fixture/renew.pem"
+    # Check the certificate actually presented on the wire, not just its mount.
+    openssl s_client -connect "127.0.0.1:$RCONFIG_HTTPS_PORT" -servername rconfig-ci.example.invalid \
+        -CAfile "$fixture/ca.pem" -verify_hostname rconfig-ci.example.invalid -verify_return_error \
+        </dev/null 2>/dev/null | openssl x509 -out "$fixture/wire-renewed.pem"
+    cmp "$fixture/wire-renewed.pem" "$fixture/renew.pem"
+    test "$(web -b "$fixture/cookies" -o /dev/null -w '%{http_code}' "$origin/dashboard")" = 200
+    before="$renewed"
+    echo 'PORTABLE_TRUSTED_TLS_RENEWAL=PASS'
 fi
 # The wizard uses the same real authenticated HTTPS session as the dashboard.
 test "$(web -H 'Accept: application/json' -o /dev/null -w '%{http_code}' "$origin/api/settings/portable-setup")" = 401
