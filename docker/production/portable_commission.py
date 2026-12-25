@@ -23,13 +23,22 @@ from publisher.publish import Refused as EnrollmentRefused
 BASE = "compose.portable.yaml"
 OVERLAY = "compose.portable-managed.yaml"
 NATIVE = "compose.portable-native.yaml"
+PRESENCE = "compose.portable-presence.yaml"
+PRESENCE_TARGET = "/run/rconfig-local-presence"
+PRESENCE_APPROVAL = "presence-loopback-v1"
+PRESENCE_ROLES = ("app", "horizon", "scheduler")
+PRESENCE_SETUP = {"presence-source-check", "presence-config-init"}
 APPROVAL = "managed-loopback-v1"
 APPROVALS = {
-    (True, False): APPROVAL,
-    (False, True): "native-loopback-v1",
-    (True, True): "managed-native-loopback-v1",
+    (True, False, False): APPROVAL,
+    (False, True, False): "native-loopback-v1",
+    (True, True, False): "managed-native-loopback-v1",
+    (False, False, True): PRESENCE_APPROVAL,
+    (True, False, True): "managed-presence-loopback-v1",
+    (False, True, True): "native-presence-loopback-v1",
+    (True, True, True): "managed-native-presence-loopback-v1",
 }
-BASE_SERVICES = {"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"}
+BASE_SERVICES = frozenset({"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"})
 ROLES = ("app", "horizon", "scheduler", "sftp", "coordinator")
 SETUP = {"managed-storage-init", "managed-config-init"}
 IMAGE_VARS = ("RCONFIG_APP_IMAGE", "RCONFIG_INIT_IMAGE", "RCONFIG_DB_IMAGE",
@@ -83,10 +92,13 @@ def validate_plan(raw):
     keys(w, (*limits, "storage", "backup_modes", "notification_channels"))
     demand(all(integer(w[k], 1, high) for k, high in limits.items()), "invalid workload")
     modes = w["backup_modes"]
-    demand(w["storage"] == "named_volume" and type(modes) is list
-           and 1 <= len(modes) <= 2 and all(m in ("native", "managed_sftp") for m in modes)
+    demand(type(modes) is list and 1 <= len(modes) <= 3
+           and all(m in ("native", "managed_sftp", "local_presence") for m in modes)
            and len(set(modes)) == len(modes) and w["notification_channels"] == [],
-           "profile not yet supported; choose native and/or Managed SFTP, named volume, no notifications")
+           "profile not yet supported; choose backup modes without notifications")
+    demand(w["storage"] == "named_volume"
+           or (w["storage"] == "existing_directory" and modes == ["local_presence"]),
+           "existing-directory backup storage is supported for Local Presence only")
     r = plan["resources"]
     flags = ("cpu_quota_observed", "memory_limit_observed")
     numbers = ("cpu_affinity_millicores", "cpu_quota_millicores", "cpu_visible_ceiling_millicores",
@@ -110,15 +122,38 @@ def validate_plan(raw):
     return w
 
 
-def environment(managed=True):
+def environment(managed=True, source=None):
     # Ignore ambient Compose file/profile/project overrides and implicit .env.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")
+           and k not in ("RCONFIG_PRESENCE_SOURCE", "RCONFIG_PORTABLE_PRESENCE_APPROVAL")}
     demand(env.get("RCONFIG_PORTABLE_LAB_APPROVAL") == "loopback-only-v1", "reviewed portable lab not selected")
     for name in IMAGE_VARS if managed else IMAGE_VARS[:-1]:
         value = env.get(name, "")
         demand(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_@-]{0,255}", value), "missing or invalid reviewed image reference")
     env["RCONFIG_PORTABLE_MANAGED_APPROVAL"] = APPROVAL
+    if source is not None:
+        env["RCONFIG_PRESENCE_SOURCE"] = str(source)
+        env["RCONFIG_PORTABLE_PRESENCE_APPROVAL"] = PRESENCE_APPROVAL
     return env
+
+
+def overlaps(a, b):
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def presence_source(path):
+    # The operator explicitly chooses a dedicated backup folder, not a path
+    # from the web plan. Never create it, follow symlinks or change its mode.
+    demand(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
+           and not any(ord(c) < 32 or ord(c) == 127 for c in str(path)),
+           "source must be an existing canonical absolute directory")
+    protected = (ROOT, Path("/etc"), Path("/proc"), Path("/sys"), Path("/dev"),
+                 Path("/run"), Path("/var/lib/docker"), Path("/var/lib/containerd"),
+                 Path("/root/.ssh"))
+    demand(not any(overlaps(path, p) for p in protected)
+           and str(path) not in ("/root", "/home", "/usr", "/var", "/opt", "/tmp", "/mnt", "/srv"),
+           "source overlaps protected system or release paths")
+    return path
 
 
 class Stack:
@@ -126,6 +161,7 @@ class Stack:
         demand(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", project), "invalid Compose project")
         self.project = project
         self.env = env
+        self.source = Path(env["RCONFIG_PRESENCE_SOURCE"]) if "RCONFIG_PRESENCE_SOURCE" in env else None
         self.prefix = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(ROOT / BASE)]
         self.managed = self.prefix + ["-f", str(ROOT / OVERLAY)]
 
@@ -137,20 +173,22 @@ class Stack:
         demand(result.returncode == 0, stage + " refused")
         return result.stdout
 
-    def compose(self, args, stage, managed=False, native=False, **kwargs):
+    def compose(self, args, stage, managed=False, native=False, presence=False, **kwargs):
         prefix = self.managed if managed else self.prefix
         if native:
             prefix = prefix + ["-f", str(ROOT / NATIVE)]
+        if presence:
+            prefix = prefix + ["-f", str(ROOT / PRESENCE)]
         return self.command(prefix + args, stage, **kwargs)
 
     def decode(self, args, stage):
         return json.loads(self.command(args, stage))
 
-    def hashes(self, managed=False, native=False):
+    def hashes(self, managed=False, native=False, presence=False):
         result = {}
         # Both Compose v2 and v5 use a string flag; "*" explicitly means
         # all active services. Pass it as one argument without shell expansion.
-        for line in self.compose(["config", "--hash=*"], "Compose config hash", managed, native).decode().splitlines():
+        for line in self.compose(["config", "--hash=*"], "Compose config hash", managed, native, presence).decode().splitlines():
             parts = line.split()
             demand(len(parts) == 2, "invalid Compose config hash output")
             name, digest = parts
@@ -158,11 +196,16 @@ class Stack:
             result[name] = digest
         return result
 
-    def config(self, managed=False, native=False):
-        args = (["--profile", "managed-setup"] if managed else []) + ["config", "--format", "json"]
-        config = json.loads(self.compose(args, "Compose config", managed, native))
+    def config(self, managed=False, native=False, presence=False):
+        args = (["--profile", "managed-setup"] if managed else [])
+        if presence:
+            args += ["--profile", "presence-setup"]
+        args += ["config", "--format", "json"]
+        config = json.loads(self.compose(args, "Compose config", managed, native, presence))
         services = config["services"]
-        expected = BASE_SERVICES | set(ROLES) | SETUP if managed else BASE_SERVICES
+        expected = (BASE_SERVICES | set(ROLES) | SETUP if managed else BASE_SERVICES)
+        if presence:
+            expected |= PRESENCE_SETUP
         demand(set(services) == expected, "unexpected Compose services")
         networks = {"backend": True, "ingress": False}
         if native:
@@ -175,7 +218,7 @@ class Stack:
                    and n.get("name") == self.project + "_" + name and not n.get("external"),
                    "unexpected network definition")
         for name, service in services.items():
-            expected_networks = (set() if name == "init" or name in SETUP else
+            expected_networks = (set() if name == "init" or name in SETUP | PRESENCE_SETUP else
                                  {"backend", "ingress"} if name == "app" else
                                  {"ingress"} if name == "sftp" else
                                  {"backend", "device_egress"} if name == "horizon" and native else {"backend"})
@@ -186,7 +229,24 @@ class Stack:
             demand(all(v["type"] == "volume" or
                        (name == "redis" and v["type"] == "bind" and v["read_only"]
                         and v["source"] == str(ROOT / "docker/staging/redis-init.sh"))
+                       or (presence and name in ("horizon", "presence-source-check")
+                           and self.source is not None and v["type"] == "bind"
+                           and v["source"] == str(self.source) and v["target"] == PRESENCE_TARGET
+                           and v.get("read_only") is True
+                           and v.get("bind", {}).get("create_host_path") is False
+                           and v.get("bind", {}).get("propagation") == "rprivate")
                        for v in service.get("volumes", [])), "unexpected Compose mount")
+            if presence:
+                mounts = {v["target"]: v for v in service.get("volumes", [])}
+                demand((PRESENCE_TARGET in mounts) == (name in ("horizon", "presence-source-check")),
+                       "presence source must be worker/preflight only")
+                seal = mounts.get("/run/rconfig-presence")
+                demand((seal is not None) == (name in (*PRESENCE_ROLES, "presence-config-init")),
+                       "unexpected presence approval volume")
+                if seal is not None:
+                    demand(seal["type"] == "volume" and seal["source"] == "presence_approval"
+                           and seal.get("read_only", False) == (name != "presence-config-init"),
+                           "unexpected presence approval access")
             ports = service.get("ports", [])
             demand((name in ("app", "sftp") and len(ports) == 1 and ports[0]["host_ip"] == "127.0.0.1")
                    or (name not in ("app", "sftp") and not ports), "unexpected published ports")
@@ -273,6 +333,22 @@ class Stack:
         demand(set(found) == expected, "incomplete project")
         return found
 
+    def source_identity(self):
+        demand(self.source is not None, "explicit Local Presence source required")
+        presence_source(self.source)
+        host = self.env.get("DOCKER_HOST")
+        if not host or self.env.get("DOCKER_CONTEXT"):
+            host = self.command(["docker", "context", "inspect", "--format",
+                                 '{{(index .Endpoints "docker").Host}}'],
+                                "local Docker context").decode().strip()
+        demand(host.startswith("unix://"), "Local Presence requires the local Linux Docker daemon")
+        data_root = Path(self.command(["docker", "info", "--format", "{{.DockerRootDir}}"],
+                                      "Docker storage identity").decode().strip())
+        demand(data_root.is_absolute() and not overlaps(self.source, data_root.resolve()),
+               "source overlaps Docker storage")
+        st = self.source.stat()
+        return f"{st.st_dev}:{st.st_ino}\n".encode()
+
     def check_rules(self, policy, horizon):
         # Query only declared IDs and disabled state. Do not select device secrets.
         php = r'''
@@ -283,7 +359,10 @@ $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 $db = Illuminate\Support\Facades\DB::class;
 $pairs = json_decode(stream_get_contents(STDIN), true, 16, JSON_THROW_ON_ERROR);
 if ($db::table("external_backup_rules")->where("enabled", 1)->exists()
-    || $db::table("external_backup_check_runs")->where("status", "pending")->exists()) exit(1);
+    || $db::table("external_backup_check_runs")->where("status", "pending")->exists()
+    || $db::table("local_backup_presence_rules")->where("enabled", 1)->exists()
+    || $db::table("local_backup_presence_runs")->where("status", "pending")->exists()
+    || $db::table("local_backup_presence_manual_sessions")->whereNotIn("status", ["present", "absent", "error"])->exists()) exit(1);
 foreach ($pairs as $pair) {
     if (!$db::table("external_backup_rules as r")->join("tasks as t", "t.id", "=", "r.task_id")
         ->join("devices as d", "d.id", "=", "r.device_id")->where("r.id", $pair[1])
@@ -320,18 +399,15 @@ echo "NATIVE_IDLE\n";
                               "inactive user tasks and drained native queues")
         demand(result == b"NATIVE_IDLE\n", "native work not quiescent")
 
-    def commission(self, policy, raw, apply, target_managed=True, target_native=False):
-        target = (target_managed, target_native)
+    def commission(self, policy, raw, apply, target_managed=True, target_native=False, target_presence=False):
+        target = (target_managed, target_native, target_presence)
+        source_id = self.source_identity() if target_presence else None
         demand(target in APPROVALS, "unsupported target profile")
         # Only additive transitions are allowed. Match the exact current
         # configuration against the target or one of its supported subsets.
-        profiles = [(False, False)]
-        if target_managed:
-            profiles.append((True, False))
-        if target_native:
-            profiles.append((False, True))
-        if target == (True, True):
-            profiles.append(target)
+        profiles = [mode for mask in range(8)
+                    if all(not (mask & (1 << bit)) or enabled for bit, enabled in enumerate(target))
+                    for mode in [tuple(bool(mask & (1 << bit)) for bit in range(3))]]
         states = {}
         for profile in profiles:
             cfg = self.config(*profile)
@@ -340,7 +416,7 @@ echo "NATIVE_IDLE\n";
             demand(required <= set(hashes), "incomplete config hashes")
             states[profile] = (cfg, images, hashes)
         cfg, images, hashes = states[target]
-        base = states[(False, False)][0]
+        base = states[(False, False, False)][0]
         self.volumes(cfg, set(base["volumes"]))
         self.networks(cfg, set(base["networks"]))
         errors = []
@@ -355,12 +431,19 @@ echo "NATIVE_IDLE\n";
         self.networks(cfg, set(states[current][0]["networks"]),
                       before["horizon"] if current[1] else "")
         self.check_rules(policy, before["horizon"])
-        if target_native and current != target:
+        if (target_native or target_presence) and current != target:
             self.check_native_work(before["horizon"])
         print("PORTABLE_COMMISSION_CHECK=PASS", flush=True)
         if not apply:
             return
 
+        if target_presence:
+            observed = self.compose(["run", "--rm", "--no-deps", "-T", "presence-source-check"],
+                                    "unprivileged read-only presence source preflight", *target, timeout=180)
+            demand(observed == source_id and self.source_identity() == source_id,
+                   "presence source identity changed or differs from local host")
+            self.compose(["run", "--rm", "--no-deps", "-T", "presence-config-init"],
+                         "sealed Local Presence approval", *target, timeout=180)
         if target_managed:
             # Even a repeat verifies the sealed policy, without creating or
             # recreating any healthy runtime containers.
@@ -374,9 +457,12 @@ echo "NATIVE_IDLE\n";
             self.networks(cfg, set(states[current][0]["networks"]),
                           before["horizon"] if current[1] else "")
             self.check_rules(policy, before["horizon"])
-            if target_native:
+            if target_native or target_presence:
                 self.check_native_work(before["horizon"])
-            recreate = ROLES if target_managed and not current[0] else ("horizon",)
+            if target_presence:
+                demand(self.source_identity() == source_id, "presence source identity changed during setup")
+            recreate = (ROLES if target_managed and not current[0] else
+                        PRESENCE_ROLES if target_presence and not current[2] else ("horizon",))
             self.compose(["up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180", *recreate],
                          "portable service startup", *target, timeout=420)
         else:
@@ -387,6 +473,12 @@ echo "NATIVE_IDLE\n";
         self.check_rules(policy, after["horizon"])
         self.volumes(cfg, set(cfg["volumes"]))
         self.networks(cfg, set(cfg["networks"]), after["horizon"] if target_native else None)
+        if target_presence:
+            observed = self.command(["docker", "exec", "--user", "1000:33", after["horizon"],
+                                     "/bin/sh", str(Path("/var/www/html/rconfig/docker/production/portable_presence_source.sh"))],
+                                    "running worker source identity")
+            demand(observed == source_id and self.source_identity() == source_id,
+                   "running worker source differs")
         print("PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)")
 
 
@@ -395,6 +487,7 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--enrollment", type=Path, help="required only for Managed SFTP")
+    parser.add_argument("--presence-source", type=Path, help="existing approved read-only Local Presence directory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="read-only preflight (default)")
     mode.add_argument("--apply", action="store_true", help="commission selected reviewed lab profile")
@@ -404,12 +497,15 @@ def main():
         w = validate_plan(read_file(args.plan, PLAN_LIMIT))
         managed = "managed_sftp" in w["backup_modes"]
         native = "native" in w["backup_modes"]
-        demand(not args.apply or args.approval == APPROVALS[(managed, native)], "explicit selected-profile lab approval required")
+        presence = "local_presence" in w["backup_modes"]
+        demand(not args.apply or args.approval == APPROVALS[(managed, native, presence)], "explicit selected-profile lab approval required")
+        demand((args.presence_source is not None) == presence, "source required only for Local Presence")
+        source = presence_source(args.presence_source) if presence else None
         demand((args.enrollment is not None) == managed, "enrollment required only for Managed SFTP")
         raw = read_file(args.enrollment, MAX_INPUT) if managed else None
         policy = parse_enrollment(raw) if managed else {"devices": []}
         demand(len(policy["devices"]) <= w["devices"], "enrollment exceeds planned device count")
-        Stack(args.project, environment(managed)).commission(policy, raw, args.apply, managed, native)
+        Stack(args.project, environment(managed, source)).commission(policy, raw, args.apply, managed, native, presence)
     except Refused as exc:
         print("PORTABLE_COMMISSION=REFUSED: " + str(exc), file=sys.stderr)
         return 1

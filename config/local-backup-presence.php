@@ -3,7 +3,9 @@
 // An operator-approved production overlay supplies only a protected, fixed
 // marker, not executable configuration, arbitrary paths or environment gates.
 // Staging can still bind its separately reviewed configuration file.
-$approval = '/run/secrets/presence_runtime_approval';
+$approval = getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1'
+    ? '/run/rconfig-presence/presence_runtime_approval'
+    : '/run/secrets/presence_runtime_approval';
 $marker = "local-presence-production-v1\n";
 // Absence is the normal dormant state. Do not issue a failing stat syscall:
 // PHPUnit reports even suppressed warnings from lstat on a missing marker.

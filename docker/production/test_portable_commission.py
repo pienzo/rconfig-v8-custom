@@ -39,7 +39,7 @@ class PlanTests(unittest.TestCase):
         for section, key, value in (
             ("workload", "storage", "existing_directory"),
             ("workload", "backup_modes", ["managed_sftp", "managed_sftp"]),
-            ("workload", "backup_modes", ["native", "local_presence"]),
+            ("workload", "backup_modes", ["native", "unknown"]),
             ("workload", "backup_modes", []),
             ("workload", "backup_modes", [{"untrusted": True}]),
             ("workload", "notification_channels", ["email"]),
@@ -62,6 +62,45 @@ class PlanTests(unittest.TestCase):
             doc = plan()
             doc["workload"]["backup_modes"] = modes
             self.assertEqual(self.validate(doc)["backup_modes"], modes)
+
+    def test_presence_plans(self):
+        for modes in (["local_presence"], ["native", "local_presence"],
+                      ["managed_sftp", "local_presence"], ["native", "managed_sftp", "local_presence"]):
+            doc = plan()
+            doc["workload"]["backup_modes"] = modes
+            self.assertEqual(self.validate(doc)["backup_modes"], modes)
+            doc["workload"]["storage"] = "existing_directory"
+            if len(modes) == 1:
+                self.assertEqual(self.validate(doc)["storage"], "existing_directory")
+            else:
+                with self.assertRaises(pc.Refused):
+                    self.validate(doc)
+
+    def test_presence_existing_source_guard(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path).resolve()
+            source = root / "existing backups"
+            source.mkdir()
+            self.assertEqual(pc.presence_source(source), source)
+            (root / "link").symlink_to(source)
+            (root / "file").touch()
+            for bad in (root / "link", root / "file", root / "missing", Path("/"), Path("/etc"), Path("relative")):
+                with self.subTest(bad=bad), self.assertRaises((pc.Refused, OSError)):
+                    pc.presence_source(bad)
+
+    def test_presence_source_required_and_not_ambient(self):
+        env = dict.fromkeys(pc.IMAGE_VARS[:-1], "reviewed:image")
+        env.update(RCONFIG_PORTABLE_LAB_APPROVAL="loopback-only-v1",
+                   RCONFIG_PRESENCE_SOURCE="/untrusted", RCONFIG_PORTABLE_PRESENCE_APPROVAL="untrusted")
+        with patch.dict(os.environ, env, clear=True):
+            self.assertNotIn("RCONFIG_PRESENCE_SOURCE", pc.environment(False))
+            self.assertEqual(pc.environment(False, Path("/approved"))["RCONFIG_PRESENCE_SOURCE"], "/approved")
+        doc = plan()
+        doc["workload"]["backup_modes"] = ["local_presence"]
+        with patch("sys.argv", ["commission", "--project", "test", "--plan", "plan", "--check"]), \
+                patch.object(pc, "read_file", return_value=json.dumps(doc).encode()), patch.object(pc, "Stack") as stack:
+            self.assertEqual(pc.main(), 1)
+            stack.assert_not_called()
 
     def test_native_env_does_not_require_sftp_image(self):
         env = dict.fromkeys(pc.IMAGE_VARS[:-1], "reviewed:image")
@@ -139,8 +178,8 @@ class HashTests(unittest.TestCase):
             self.assertEqual(stack.hashes(), {"app": "a" * 64, "scheduler": "b" * 64})
             self.assertEqual(stack.hashes(True), {"app": "a" * 64, "scheduler": "b" * 64})
             self.assertEqual(cmd.call_count, 2)
-            self.assertEqual(cmd.call_args_list[0].args, (["config", "--hash=*"], "Compose config hash", False, False))
-            self.assertEqual(cmd.call_args_list[1].args, (["config", "--hash=*"], "Compose config hash", True, False))
+            self.assertEqual(cmd.call_args_list[0].args, (["config", "--hash=*"], "Compose config hash", False, False, False))
+            self.assertEqual(cmd.call_args_list[1].args, (["config", "--hash=*"], "Compose config hash", True, False, False))
 
     def test_invalid_or_duplicate_hash_output_refused(self):
         stack = pc.Stack("synthetic", {})
@@ -149,6 +188,58 @@ class HashTests(unittest.TestCase):
             with self.subTest(raw=raw), patch.object(stack, "compose", return_value=raw):
                 with self.assertRaises(pc.Refused):
                     stack.hashes()
+
+
+class ConfigTests(unittest.TestCase):
+    def test_presence_config_does_not_change_base_service_inventory(self):
+        stack = pc.Stack("synthetic", {"RCONFIG_PRESENCE_SOURCE": "/tmp/source"})
+        base_services = {"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"}
+
+        def normalized(managed, native, presence):
+            names = set(base_services)
+            if managed:
+                names.update(pc.ROLES)
+                names.update(pc.SETUP)
+            if presence:
+                names.update(pc.PRESENCE_SETUP)
+            networks = {"backend": True, "ingress": False}
+            if native:
+                networks["device_egress"] = False
+            services = {}
+            volumes = {}
+            for name in names:
+                endpoints = ([] if name == "init" or name in pc.SETUP | pc.PRESENCE_SETUP
+                             else ["backend", "ingress"] if name == "app"
+                             else ["ingress"] if name == "sftp"
+                             else ["backend", "device_egress"] if name == "horizon" and native
+                             else ["backend"])
+                mounts = []
+                if presence and name in ("horizon", "presence-source-check"):
+                    mounts.append({"type": "bind", "source": "/tmp/source", "target": pc.PRESENCE_TARGET,
+                                   "read_only": True, "bind": {"create_host_path": False, "propagation": "rprivate"}})
+                if presence and name in (*pc.PRESENCE_ROLES, "presence-config-init"):
+                    mounts.append({"type": "volume", "source": "presence_approval", "target": "/run/rconfig-presence",
+                                   "read_only": name != "presence-config-init"})
+                    volumes["presence_approval"] = {"name": "synthetic_presence_approval"}
+                services[name] = {"pull_policy": "never", "volumes": mounts,
+                                  "networks": {n: ({"gw_priority": 1} if n == "device_egress" else {}) for n in endpoints},
+                                  "ports": [{"host_ip": "127.0.0.1"}] if name in ("app", "sftp") else []}
+            return {"name": "synthetic", "services": services, "volumes": volumes,
+                    "networks": {n: {"name": "synthetic_" + n, "driver": "bridge", "internal": v}
+                                 for n, v in networks.items()}}
+
+        # Exercise the actual validator, not a mock of Stack.config. A Presence
+        # validation must not contaminate the next dormant/native validation.
+        with patch.object(stack, "compose", side_effect=lambda args, stage, m, n, p: json.dumps(normalized(m, n, p))), \
+                patch.object(pc, "BASE_SERVICES", pc.BASE_SERVICES.copy()):
+            for profile in [(False, False, True), (False, False, False),
+                            (False, True, True), (False, True, False),
+                            (True, False, True), (True, False, False),
+                            (True, True, True), (True, True, False)]:
+                with self.subTest(profile=profile):
+                    self.assertEqual(stack.config(*profile), normalized(*profile))
+                    self.assertEqual(pc.BASE_SERVICES, base_services)
+                    self.assertTrue(pc.BASE_SERVICES.isdisjoint(pc.PRESENCE_SETUP))
 
 
 class NetworkTests(unittest.TestCase):
@@ -189,19 +280,25 @@ class SequenceTests(unittest.TestCase):
         self.combined = self.managed | {"horizon": "combined"}
         self.policy = {"devices": [{"device": 1, "rule": 1}]}
         s = self.stack
-        ids = {(False, False): self.base, (True, False): self.managed,
-               (False, True): self.native, (True, True): self.combined}
-        configs = {mode: {"volumes": {"storage": {}} | ({"managed_data": {}} if mode[0] else {}),
+        ids = {(False, False, False): self.base, (True, False, False): self.managed,
+               (False, True, False): self.native, (True, True, False): self.combined}
+        ids.update({(a, b, True): value | dict.fromkeys(pc.PRESENCE_ROLES, "presence")
+                    for (a, b, _), value in list(ids.items())})
+        self.presence = ids[(False, False, True)]
+        self.all = ids[(True, True, True)]
+        configs = {mode: {"volumes": {"storage": {}} | ({"managed_data": {}} if mode[0] else {}) | ({"presence_approval": {}} if mode[2] else {}),
                           "networks": {"backend": {}, "ingress": {}} | ({"device_egress": {}} if mode[1] else {}),
                           "profile": mode} for mode in ids}
-        s.config = Mock(side_effect=lambda managed=False, native=False: configs[(managed, native)])
+        s.config = Mock(side_effect=lambda managed=False, native=False, presence=False: configs[(managed, native, presence)])
         s.images = Mock(side_effect=lambda cfg: ids[cfg["profile"]])
-        s.hashes = Mock(side_effect=lambda managed=False, native=False: ids[(managed, native)])
+        s.hashes = Mock(side_effect=lambda managed=False, native=False, presence=False: ids[(managed, native, presence)])
         s.volumes = Mock()
         s.networks = Mock()
         s.check_rules = Mock()
         s.check_native_work = Mock()
-        s.compose = Mock()
+        s.compose = Mock(return_value=b"123:456\n")
+        s.command = Mock(return_value=b"123:456\n")
+        s.source_identity = Mock(return_value=b"123:456\n")
 
     def test_read_only_check(self):
         self.stack.snapshot = Mock(return_value=self.base)
@@ -229,7 +326,7 @@ class SequenceTests(unittest.TestCase):
         call = self.stack.compose.call_args
         self.assertEqual(self.stack.compose.call_count, 1)
         self.assertEqual(call.args[0][-1:], ["horizon"])
-        self.assertEqual(call.args[2:], (False, True))
+        self.assertEqual(call.args[2:], (False, True, False))
         self.assertEqual(self.stack.check_native_work.call_count, 2)
 
     def test_native_repeat_no_writes(self):
@@ -242,7 +339,7 @@ class SequenceTests(unittest.TestCase):
         self.stack.commission(self.policy, b"{}", True, True, True)
         self.assertEqual(self.stack.compose.call_count, 3)
         self.assertEqual(self.stack.compose.call_args.args[0][-1:], ["horizon"])
-        self.assertEqual(self.stack.compose.call_args.args[2:], (True, True))
+        self.assertEqual(self.stack.compose.call_args.args[2:], (True, True, False))
 
     def test_native_add_managed(self):
         self.stack.snapshot = Mock(side_effect=[pc.Refused("not dormant"), pc.Refused("not managed"),
@@ -267,6 +364,34 @@ class SequenceTests(unittest.TestCase):
         with self.assertRaises(pc.Refused):
             self.stack.commission({"devices": []}, None, True, False, True)
         self.stack.compose.assert_not_called()
+
+    def test_presence_adds_only_three_roles(self):
+        self.stack.snapshot = Mock(side_effect=[self.base, self.base, self.presence])
+        self.stack.commission({"devices": []}, None, True, False, False, True)
+        args = [call.args[0] for call in self.stack.compose.call_args_list]
+        self.assertEqual(args[0][-1], "presence-source-check")
+        self.assertEqual(args[1][-1], "presence-config-init")
+        self.assertEqual(args[2][-3:], list(pc.PRESENCE_ROLES))
+
+    def test_presence_add_to_combined(self):
+        self.stack.snapshot = Mock(side_effect=[pc.Refused("base"), pc.Refused("managed"),
+            pc.Refused("native"), self.combined, self.combined, self.all])
+        self.stack.commission(self.policy, b"{}", True, True, True, True)
+        self.assertEqual(self.stack.compose.call_count, 5)
+        self.assertEqual(self.stack.compose.call_args.args[0][-3:], list(pc.PRESENCE_ROLES))
+
+    def test_presence_repeat_does_not_recreate(self):
+        self.stack.snapshot = Mock(side_effect=[pc.Refused("other")] * 7 + [self.all, self.all])
+        self.stack.commission(self.policy, b"{}", True, True, True, True)
+        self.assertEqual(self.stack.compose.call_count, 4)
+
+    def test_wrong_source_refused_before_approval(self):
+        self.stack.snapshot = Mock(return_value=self.base)
+        self.stack.compose.return_value = b"wrong\n"
+        with self.assertRaises(pc.Refused):
+            self.stack.commission({"devices": []}, None, True, False, False, True)
+        self.assertEqual(self.stack.compose.call_count, 1)
+        self.assertEqual(self.stack.compose.call_args.args[0][-1], "presence-source-check")
 
     def test_abort_after_storage_refusal(self):
         self.stack.snapshot = Mock(return_value=self.base)
