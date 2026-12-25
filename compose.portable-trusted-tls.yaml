@@ -1,0 +1,24 @@
+# Opt-in first install only. Explicit HTTPS origin, IPv4 bind and reviewed CA material.
+services:
+  init:
+    environment:
+      RCONFIG_PORTABLE_TLS_ORIGIN: ${RCONFIG_PORTABLE_TLS_ORIGIN:?Set the reviewed HTTPS origin}
+      RCONFIG_HTTPS_BIND_IP: ${RCONFIG_HTTPS_BIND_IP:?Set the explicit IPv4 bind}
+      RCONFIG_HTTPS_PORT: ${RCONFIG_HTTPS_PORT:?Set the port matching the origin}
+    volumes:
+    - type: bind
+      source: ${RCONFIG_PORTABLE_TLS_SOURCE:?Set the reviewed certificate directory}
+      target: /run/rconfig-init/tls-input
+      read_only: true
+      bind:
+        create_host_path: false
+        propagation: rprivate
+  app:
+    environment:
+      RCONFIG_HTTPS_BIND_IP: ${RCONFIG_HTTPS_BIND_IP:?Set the explicit IPv4 bind}
+      RCONFIG_HTTPS_PORT: ${RCONFIG_HTTPS_PORT:?Set the port matching the origin}
+    ports: !override
+    - target: 8443
+      published: ${RCONFIG_HTTPS_PORT:?Set the port matching the origin}
+      host_ip: ${RCONFIG_HTTPS_BIND_IP:?Set the explicit IPv4 bind}
+      protocol: tcp

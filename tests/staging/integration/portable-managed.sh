@@ -26,7 +26,7 @@ storage_args=()
 if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
     test -d "$RCONFIG_PORTABLE_APP_STORAGE"
     test -d "$RCONFIG_PORTABLE_MANAGED_STORAGE"
-    base_overlay=(-f compose.portable-app-storage.yaml)
+    base_overlay=(-f compose.portable-app-storage.yaml -f compose.portable-trusted-tls.yaml)
     managed_overlay=(-f compose.portable-managed-storage.yaml)
     storage_args=(--app-storage "$RCONFIG_PORTABLE_APP_STORAGE" --managed-storage "$RCONFIG_PORTABLE_MANAGED_STORAGE")
 fi

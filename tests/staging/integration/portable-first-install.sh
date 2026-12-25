@@ -16,6 +16,7 @@ base_overlay=()
 app_args=()
 managed_args=()
 storage_preference=named_volume
+web_resolve=()
 dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "${base_overlay[@]}" "$@"; }
 nc() { dc -f compose.portable-native.yaml "$@"; }
 for kind in container volume network; do
@@ -37,6 +38,30 @@ if [ "$storage_mode" = bind ]; then
     managed_args=(--managed-storage "$RCONFIG_PORTABLE_MANAGED_STORAGE")
     base_overlay=(-f compose.portable-app-storage.yaml)
     storage_preference=existing_directory
+    # The second real install covers operator-trusted TLS as well as writable
+    # bind-backed storage. No public CA, DNS service or real key is used.
+    export RCONFIG_PORTABLE_LAB_APPROVAL=trusted-tls-v1
+    export RCONFIG_PORTABLE_TLS_SOURCE="$fixture/tls-input"
+    export RCONFIG_PORTABLE_TLS_ORIGIN="https://rconfig-ci.example.invalid:$RCONFIG_HTTPS_PORT"
+    export RCONFIG_HTTPS_BIND_IP=127.0.0.1
+    origin="$RCONFIG_PORTABLE_TLS_ORIGIN"
+    web_resolve=(--resolve "rconfig-ci.example.invalid:$RCONFIG_HTTPS_PORT:127.0.0.1")
+    umask 077
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Disposable CI CA' \
+        -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -keyout "$fixture/ca.key" -out "$fixture/ca.pem" >/dev/null 2>&1
+    openssl req -newkey rsa:2048 -nodes -subj '/CN=rconfig-ci.example.invalid' \
+        -keyout "$fixture/server.key" -out "$fixture/server.csr" >/dev/null 2>&1
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' \
+        'subjectAltName=DNS:rconfig-ci.example.invalid' >"$fixture/extensions"
+    openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixture/ca.key" \
+        -CAcreateserial -days 2 -extfile "$fixture/extensions" -out "$fixture/server.pem" >/dev/null 2>&1
+    sudo install -d -o root -g root -m 0700 "$RCONFIG_PORTABLE_TLS_SOURCE"
+    sudo install -o root -g root -m 0444 "$fixture/ca.pem" "$RCONFIG_PORTABLE_TLS_SOURCE/ca.pem"
+    sudo install -o root -g root -m 0444 "$fixture/server.pem" "$RCONFIG_PORTABLE_TLS_SOURCE/fullchain.pem"
+    sudo install -o root -g root -m 0400 "$fixture/server.key" "$RCONFIG_PORTABLE_TLS_SOURCE/privkey.pem"
+    rm -- "$fixture/ca.key" "$fixture/server.key"
+    base_overlay+=(-f compose.portable-trusted-tls.yaml)
     python3 -B docker/production/portable_storage.py --project "$project" "${app_args[@]}" "${managed_args[@]}" --check | grep -Fx 'PORTABLE_STORAGE_PREFLIGHT=PASS (no changes)'
     # Strong negative evidence: no bind target can alias a different root.
     if python3 -B docker/production/portable_storage.py --project "$project" "${app_args[@]}" --managed-storage "$RCONFIG_PORTABLE_APP_STORAGE" --check; then exit 1; fi
@@ -75,14 +100,17 @@ for name, service in s.items():
     for volume in service.get("volumes",[]):
         assert "docker.sock" not in str(volume)
         if volume["type"]=="bind":
-            assert name=="redis" and volume["source"].endswith("/docker/staging/redis-init.sh")
+            assert (name=="redis" and volume["source"].endswith("/docker/staging/redis-init.sh")) or (
+                sys.argv[2]=="bind" and name=="init" and volume["source"]==os.environ["RCONFIG_PORTABLE_TLS_SOURCE"]
+                and volume["target"]=="/run/rconfig-init/tls-input"
+                and volume["bind"]["create_host_path"] is False)
             assert volume.get("read_only") is True
     if name!="app":
         assert not service.get("ports")
     if name in {"app","horizon","scheduler"}:
         assert "admin_auth" not in [v.get("source") for v in service["volumes"]]
         assert service["depends_on"]["bootstrap"]["condition"]=="service_completed_successfully"
-assert s["app"]["ports"][0]["host_ip"]=="127.0.0.1"
+assert len(s["app"]["ports"])==1 and s["app"]["ports"][0]["host_ip"]=="127.0.0.1"
 print("PORTABLE_COMPOSE_CONTRACT=PASS")
 PY
 start() {
@@ -118,9 +146,19 @@ dc logs --no-color bootstrap | grep -q 'PRODUCTION_BOOTSTRAP_OK'
 before="$(fingerprints)"
 db_before="$(dbfingerprint)"
 umask 077
-dc exec -T app cat /run/secrets/rconfig_https_chain >"$fixture/cert.pem"
+dc exec -T app cat /run/secrets/rconfig_https_chain >"$fixture/served.pem"
+if [ "$storage_mode" = bind ]; then
+    cmp "$fixture/served.pem" "$fixture/server.pem"
+    cp "$fixture/ca.pem" "$fixture/cert.pem"
+    if curl --noproxy '*' --cacert "$fixture/cert.pem" --max-time 10 -sS -o /dev/null "https://127.0.0.1:$RCONFIG_HTTPS_PORT/login" 2>/dev/null; then exit 1; fi
+    if dc run --rm --no-deps -T -e RCONFIG_PORTABLE_TLS_ORIGIN="https://wrong.example.invalid:$RCONFIG_HTTPS_PORT" init; then exit 1; fi
+    test "$before" = "$(fingerprints)"
+    echo 'PORTABLE_TRUSTED_TLS_IDENTITY_AND_REFUSAL=PASS'
+else
+    cp "$fixture/served.pem" "$fixture/cert.pem"
+fi
 dc run --rm --no-deps -T --entrypoint cat bootstrap /run/secrets/admin_password >"$fixture/password"
-web() { curl --noproxy '*' --cacert "$fixture/cert.pem" --max-time 10 -sS "$@"; }
+web() { curl --noproxy '*' "${web_resolve[@]}" --cacert "$fixture/cert.pem" --max-time 10 -sS "$@"; }
 test "$(web -c "$fixture/cookies" -o "$fixture/login.html" -w '%{http_code}' "$origin/login")" = 200
 python3 - "$fixture/login.html" "$fixture/password" <<'PY' | \
     web -b "$fixture/cookies" -c "$fixture/cookies" -H 'Content-Type: application/x-www-form-urlencoded' \
@@ -143,6 +181,9 @@ PY
 test "$(cat "$fixture/redirect")" = "302 $origin/dashboard"
 test "$(web -b "$fixture/cookies" -o /dev/null -w '%{http_code}' "$origin/dashboard")" = 200
 echo "PORTABLE_AUTHENTICATED_DASHBOARD=PASS"
+if [ "$storage_mode" = bind ]; then
+    echo 'PORTABLE_TRUSTED_TLS_AUTHENTICATION=PASS'
+fi
 # The wizard uses the same real authenticated HTTPS session as the dashboard.
 test "$(web -H 'Accept: application/json' -o /dev/null -w '%{http_code}' "$origin/api/settings/portable-setup")" = 401
 test "$(web -b "$fixture/cookies" -c "$fixture/cookies" -o "$fixture/setup.html" -w '%{http_code}' "$origin/settings/portable-setup")" = 200
@@ -261,4 +302,5 @@ if [ "$storage_mode" = bind ]; then
     sudo test -f "$RCONFIG_PORTABLE_APP_STORAGE/.production-bootstrap-complete"
     sudo test -f "$RCONFIG_PORTABLE_MANAGED_STORAGE/portable-ready-v1"
     echo 'PORTABLE_BIND_STORAGE_DATA_PRESERVED=PASS'
+    echo 'PORTABLE_TRUSTED_TLS_ALL_PROFILES=PASS'
 fi

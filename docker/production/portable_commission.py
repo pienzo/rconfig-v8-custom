@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Operator-side commissioning for the reviewed, loopback-ingress portable profiles.
+"""Operator-side commissioning for the reviewed portable profiles.
 
 Run from the trusted release on the Docker host. Never expose this CLI or
 Docker authority to the web application. Plans are input, not authorization.
@@ -19,8 +19,11 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools/f02"))
 from portable.provision import MAX_INPUT, parse as parse_enrollment
 from publisher.publish import Refused as EnrollmentRefused
+import portable_tls
+from provision import Refused as TLSRefused
 
 BASE = "compose.portable.yaml"
+TRUSTED_TLS = "compose.portable-trusted-tls.yaml"
 OVERLAY = "compose.portable-managed.yaml"
 NATIVE = "compose.portable-native.yaml"
 PRESENCE = "compose.portable-presence.yaml"
@@ -136,7 +139,13 @@ def environment(managed=True, source=None, storage=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")
            and k not in (*STORAGE_VARS.values(), "RCONFIG_PRESENCE_SOURCE", "RCONFIG_PORTABLE_PRESENCE_APPROVAL",
                          "RCONFIG_PORTABLE_NOTIFICATION_APPROVAL", "RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME")}
-    demand(env.get("RCONFIG_PORTABLE_LAB_APPROVAL") == "loopback-only-v1", "reviewed portable lab not selected")
+    approval = env.get("RCONFIG_PORTABLE_LAB_APPROVAL")
+    demand(approval in ("loopback-only-v1", portable_tls.APPROVAL), "reviewed portable profile not selected")
+    if approval == portable_tls.APPROVAL:
+        tls_selection(env)
+    else:
+        for name in portable_tls.VARS:
+            env.pop(name, None)
     for name in IMAGE_VARS if managed else IMAGE_VARS[:-1]:
         value = env.get(name, "")
         demand(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_@-]{0,255}", value), "missing or invalid reviewed image reference")
@@ -151,6 +160,28 @@ def environment(managed=True, source=None, storage=None):
 
 def overlaps(a, b):
     return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def tls_selection(env):
+    try:
+        portable_tls.endpoint(env["RCONFIG_PORTABLE_TLS_ORIGIN"], env["RCONFIG_HTTPS_BIND_IP"],
+                              env["RCONFIG_HTTPS_PORT"])
+        path = Path(env["RCONFIG_PORTABLE_TLS_SOURCE"])
+        info = path.lstat()
+        demand(path.is_absolute() and path.resolve(strict=True) == path
+               and not any(ord(c) < 32 or ord(c) == 127 for c in str(path))
+               and stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0
+               and stat.S_IMODE(info.st_mode) == 0o700,
+               "TLS source must be a dedicated canonical root:root 0700 directory")
+        protected = (ROOT, Path("/proc"), Path("/sys"), Path("/dev"), Path("/run"),
+                     Path("/root/.ssh"), Path("/etc/ssh"), Path("/etc/ssl/private"),
+                     Path("/var/lib/docker"), Path("/var/lib/containerd"))
+        demand(not any(overlaps(path, p) for p in protected)
+               and path not in map(Path, ("/", "/root", "/home", "/usr", "/var", "/opt", "/etc", "/tmp", "/mnt", "/srv")),
+               "TLS source overlaps protected system or release paths")
+        return path
+    except (TLSRefused, KeyError, ValueError, OSError):
+        raise Refused("invalid explicit trusted TLS selection") from None
 
 
 def presence_source(path):
@@ -225,10 +256,17 @@ class Stack:
         self.source = Path(env["RCONFIG_PRESENCE_SOURCE"]) if "RCONFIG_PRESENCE_SOURCE" in env else None
         self.storage = storage_paths(*(Path(env[STORAGE_VARS[k]]) if STORAGE_VARS[k] in env else None
                                        for k in ("storage", "managed_data")), self.source)
+        self.tls_source = tls_selection(env) if env.get("RCONFIG_PORTABLE_LAB_APPROVAL") == portable_tls.APPROVAL else None
+        if self.tls_source is not None:
+            demand(not any(overlaps(self.tls_source, path) for path in
+                           list(self.storage.values()) + ([self.source] if self.source else [])),
+                   "TLS source overlaps selected storage")
         self.storage_identity = None
         self.prefix = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(ROOT / BASE)]
         if "storage" in self.storage:
             self.prefix += ["-f", str(ROOT / STORAGE_OVERLAYS["storage"])]
+        if self.tls_source is not None:
+            self.prefix += ["-f", str(ROOT / TRUSTED_TLS)]
         self.managed = self.prefix + ["-f", str(ROOT / OVERLAY)]
         if "managed_data" in self.storage:
             self.managed += ["-f", str(ROOT / STORAGE_OVERLAYS["managed_data"])]
@@ -303,6 +341,11 @@ class Stack:
             demand(all(v["type"] == "volume" or
                        (name == "redis" and v["type"] == "bind" and v["read_only"]
                         and v["source"] == str(ROOT / "docker/staging/redis-init.sh"))
+                       or (self.tls_source is not None and name == "init" and v["type"] == "bind"
+                           and v["source"] == str(self.tls_source) and v["target"] == portable_tls.TARGET
+                           and v.get("read_only") is True
+                           and v.get("bind", {}).get("create_host_path") is False
+                           and v.get("bind", {}).get("propagation") == "rprivate")
                        or (presence and name in ("horizon", "presence-source-check")
                            and self.source is not None and v["type"] == "bind"
                            and v["source"] == str(self.source) and v["target"] == PRESENCE_TARGET
@@ -310,6 +353,15 @@ class Stack:
                            and v.get("bind", {}).get("create_host_path") is False
                            and v.get("bind", {}).get("propagation") == "rprivate")
                        for v in service.get("volumes", [])), "unexpected Compose mount")
+            tls_mounts = [v for v in service.get("volumes", []) if v["target"] == portable_tls.TARGET]
+            demand(len(tls_mounts) == int(self.tls_source is not None and name == "init"),
+                   "unexpected TLS source access")
+            if tls_mounts:
+                demand(tls_mounts[0]["type"] == "bind" and service.get("network_mode") == "none"
+                       and all(service["environment"].get(k) == self.env[k]
+                               for k in ("RCONFIG_PORTABLE_LAB_APPROVAL", "RCONFIG_PORTABLE_TLS_ORIGIN",
+                                         "RCONFIG_HTTPS_BIND_IP", "RCONFIG_HTTPS_PORT")),
+                       "unexpected trusted TLS initializer configuration")
             if presence:
                 mounts = {v["target"]: v for v in service.get("volumes", [])}
                 demand((PRESENCE_TARGET in mounts) == (name in ("horizon", "presence-source-check")),
@@ -340,8 +392,15 @@ class Stack:
                 demand(all(v["source"] != "notification_config" or v is seal for v in mounts.values()),
                        "unexpected extra notification volume mount")
             ports = service.get("ports", [])
-            demand((name in ("app", "sftp") and len(ports) == 1 and ports[0]["host_ip"] == "127.0.0.1")
+            bind = self.env["RCONFIG_HTTPS_BIND_IP"] if self.tls_source is not None and name == "app" else "127.0.0.1"
+            demand((name in ("app", "sftp") and len(ports) == 1 and ports[0]["host_ip"] == bind)
                    or (name not in ("app", "sftp") and not ports), "unexpected published ports")
+            if self.tls_source is not None and name == "app":
+                demand(ports[0]["target"] == 8443 and str(ports[0]["published"]) == self.env["RCONFIG_HTTPS_PORT"]
+                       and ports[0]["protocol"] == "tcp"
+                       and all(service["environment"].get(k) == self.env[k]
+                               for k in ("RCONFIG_HTTPS_BIND_IP", "RCONFIG_HTTPS_PORT")),
+                       "unexpected trusted HTTPS binding")
         # Only the two reviewed data volumes may use the exact local bind driver.
         for name, volume in config["volumes"].items():
             demand(volume.get("name") == self.project + "_" + name
@@ -361,6 +420,15 @@ class Stack:
         return result
 
     def storage_guard(self):
+        if self.tls_source is not None:
+            demand(tls_selection(self.env) == self.tls_source
+                   and not overlaps(self.tls_source, self.local_docker_root()),
+                   "TLS source overlaps Docker storage")
+            info = self.tls_source.stat()
+            for other in list(self.storage.values()) + ([self.source] if self.source else []):
+                alternate = other.stat()
+                demand((info.st_dev, info.st_ino) != (alternate.st_dev, alternate.st_ino),
+                       "TLS source aliases selected storage")
         if not self.storage:
             return
         storage_paths(self.storage.get("storage"), self.storage.get("managed_data"), self.source)
@@ -484,6 +552,15 @@ class Stack:
                 demand(set(row["NetworkSettings"]["Networks"]) == expected_networks,
                        "existing service networks differ: " + service)
             actual = {v["Destination"]: v for v in row["Mounts"]}
+            if self.tls_source is not None:
+                demand(all(v["Source"] != str(self.tls_source) or
+                           (service == "init" and v["Destination"] == portable_tls.TARGET and not v["RW"])
+                           for v in actual.values()), "unexpected TLS source mount")
+                if service == "app":
+                    demand(row["HostConfig"]["PortBindings"] ==
+                           {"8443/tcp": [{"HostIp": self.env["RCONFIG_HTTPS_BIND_IP"],
+                                          "HostPort": self.env["RCONFIG_HTTPS_PORT"]}]},
+                           "existing trusted HTTPS binding differs")
             for mount in config["services"][service].get("volumes", []):
                 v = actual[mount["target"]]
                 demand(v["Type"] == mount["type"] and v["RW"] == (not mount.get("read_only", False)),

@@ -770,3 +770,63 @@ Hosted CI exercises both placements end-to-end on disposable synthetic
 fixtures, including retained host files after Docker volume references
 are removed. This candidate does not change the existing production
 release gate, nor certify other engines, remote Docker, or storage drivers.
+
+## Optional trusted HTTPS first-install profile (#450)
+
+The base Compose file remains loopback-only with a generated laboratory
+certificate. For a fresh install an operator may instead approve an explicit
+direct TLS endpoint. No certificate acquisition, automatic network exposure,
+host firewall change or trust-store modification is performed. Prepare a
+dedicated canonical directory (not a system certificate store, release
+directory, storage or Presence source) containing **only** these files:
+
+| File | Ownership and mode | Contents |
+| --- | --- | --- |
+| `fullchain.pem` | root:root 0444 | PEM server certificate first, then intermediates if needed |
+| `privkey.pem` | root:root 0400 | Matching unencrypted PEM private key |
+| `ca.pem` | root:root 0444 | Operator-reviewed PEM CA trust anchor(s) |
+
+The directory must be root:root 0700. Use the same reviewed local images as
+the base installation and explicitly select the origin, published IPv4
+interface and port (the origin port must match, defaulting to 443 when
+omitted). For example, with documentation-only addresses:
+
+```sh
+export RCONFIG_PORTABLE_LAB_APPROVAL=trusted-tls-v1
+export RCONFIG_PORTABLE_TLS_SOURCE=/approved/rconfig-tls
+export RCONFIG_PORTABLE_TLS_ORIGIN=https://rconfig.example.invalid
+export RCONFIG_HTTPS_BIND_IP=192.0.2.23
+export RCONFIG_HTTPS_PORT=443
+docker compose --env-file /dev/null -p PROJECT \
+  -f compose.portable.yaml -f compose.portable-trusted-tls.yaml config --quiet
+docker compose --env-file /dev/null -p PROJECT \
+  -f compose.portable.yaml -f compose.portable-trusted-tls.yaml \
+  up -d --wait --wait-timeout 300
+```
+
+Replace the example origin and IP with the authorized values for the target
+host. Use a Compose version supporting the existing deployment features and
+`!override` (which replaces the original published port rather than adding
+a second port). Include the same overlay and exact variables on all later
+Compose operations, together with the selected storage/profile overlays.
+The storage, commissioning and notification CLIs select the trusted TLS
+overlay from these explicit environment settings, including their read-only
+Compose and identity checks. Their existing commissioning approvals still
+apply; the TLS selection does not authorize any backup or notification.
+
+The networkless initializer verifies the exact certificate/key/CA bytes
+offline (server purpose, dates, DNS/IP SAN, matching key, explicit CA trust
+without ambient CA paths). It rejects symlinks, hardlinks, incorrect ownership,
+oversized or extra input, an untrusted/self-signed leaf and wildcard **bind
+addresses**. Only the serving chain and private key are copied into the existing
+protected TLS volume; only Apache consumes that volume. The supplied CA is
+not installed in the container or host trust store. Clients must independently
+trust the issuing CA. TLS profile, bind and input digests are part of the
+immutable first-install seal; a changed input on reinitialization refuses
+rather than overwriting secrets. Existing self-signed deployments are not
+converted and certificate rotation/expiry recovery needs a separately
+reviewed procedure. Managed SFTP remains explicitly loopback-only in this
+candidate; native, Presence and notifications retain their existing profiles.
+No production authorization is implied. Hosted CI must prove actual Compose
+port replacement, certificate refusal and authenticated HTTPS with a
+disposable CA (the second, bind-backed install reuses the full mode tests).
