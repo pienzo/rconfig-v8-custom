@@ -148,13 +148,15 @@ PYPLAN
 # Export the specific supported profile from the actual authenticated planner.
 test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d '{"devices":1,"backups_per_device_per_day":1,"average_backup_kib":256,"retention_days":90,"storage":"named_volume","backup_modes":["managed_sftp"],"notification_channels":[]}' -o "$fixture/managed-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
 # Other supported selections must also come from the authenticated wizard.
-for selection in native combined presence all; do
+for selection in native combined presence all email; do
+    channels='[]'
     storage=named_volume
     modes='["native"]'
     if [ "$selection" = combined ]; then modes='["native","managed_sftp"]'; fi
     if [ "$selection" = presence ]; then modes='["local_presence"]'; storage=existing_directory; fi
-    if [ "$selection" = all ]; then modes='["native","managed_sftp","local_presence"]'; fi
-    test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d "{\"devices\":2,\"backups_per_device_per_day\":1,\"average_backup_kib\":256,\"retention_days\":90,\"storage\":\"$storage\",\"backup_modes\":$modes,\"notification_channels\":[]}" -o "$fixture/$selection-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
+    if [ "$selection" = email ]; then channels='["email"]'; fi
+    if [ "$selection" = all ] || [ "$selection" = email ]; then modes='["native","managed_sftp","local_presence"]'; fi
+    test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d "{\"devices\":2,\"backups_per_device_per_day\":1,\"average_backup_kib\":256,\"retention_days\":90,\"storage\":\"$storage\",\"backup_modes\":$modes,\"notification_channels\":$channels}" -o "$fixture/$selection-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
 done
 test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
@@ -218,4 +220,4 @@ echo 'PORTABLE_PRESENCE_ONLY_COMMISSION_REPEAT=PASS'
 pc down --timeout 120
 start
 # Keep the already bootstrapped disposable project for actual Managed receipt.
-bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json" "$fixture/combined-plan.json" "$fixture/all-plan.json" "$presence_source"
+bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json" "$fixture/combined-plan.json" "$fixture/all-plan.json" "$presence_source" "$fixture/email-plan.json"

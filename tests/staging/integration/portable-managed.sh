@@ -4,13 +4,14 @@
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
-test "$#" = 6
+test "$#" = 7
 project="$1"
 plan="$2"
 unsupported_plan="$3"
 combined_plan="$4"
 all_plan="$5"
 presence_source="$6"
+email_plan="$7"
 test "$project" = "rconfig-portable-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export RCONFIG_PORTABLE_MANAGED_APPROVAL=managed-loopback-v1
 export RCONFIG_SFTP_PORT=22222
@@ -23,12 +24,14 @@ dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yam
 mc() { dc -f compose.portable-managed.yaml "$@"; }
 nc() { mc -f compose.portable-native.yaml "$@"; }
 pc() { RCONFIG_PRESENCE_SOURCE="$presence_source" RCONFIG_PORTABLE_PRESENCE_APPROVAL=presence-loopback-v1 nc -f compose.portable-presence.yaml "$@"; }
+notified() { RCONFIG_PORTABLE_NOTIFICATION_APPROVAL=notifications-loopback-v1 RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME=managed_config pc -f compose.portable-notifications.yaml "$@"; }
 server_pid=
 cleanup() {
     if [ -n "$server_pid" ]; then
         kill "$server_pid" 2>/dev/null || true
         wait "$server_pid" 2>/dev/null || true
     fi
+    notified down --volumes --timeout 120 >/dev/null 2>&1 || true
     pc down --volumes --timeout 120 >/dev/null 2>&1 || true
     nc down --volumes --timeout 120 >/dev/null 2>&1 || true
     rm -rf -- "$fixture"
@@ -269,3 +272,87 @@ test "$proof" = "$(pc exec -T horizon php -r "$phpcode" verify)"
 test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
 printf 'pwd\nbye\n' | client
 echo 'PORTABLE_ALL_BACKUP_MODES_AND_SOURCE_INTEGRITY=PASS'
+
+# Attach the actual email adapter to the commissioned three-mode installation.
+# Only a closed loopback SMTP endpoint is used; history is not replayed.
+pc start scheduler
+pc up -d --no-deps --wait --wait-timeout 180 scheduler
+test -z "$(ss -H -ltn 'sport = :2465')"
+receipt_ledger() {
+    "$1" exec -T --user 1000:33 app php -r '
+require "vendor/autoload.php";
+Illuminate\Support\Env::disablePutenv();
+$a = require "bootstrap/app.php";
+$a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+foreach (["external_backup_rules","external_backup_check_runs","external_backup_delivery_admissions","external_backup_file_receipts","configs"] as $t) {
+    $rows = Illuminate\Support\Facades\DB::select("CHECKSUM TABLE " . $t);
+    echo json_encode($rows) . "\n";
+}'
+}
+history="$(receipt_ledger pc)"
+test -n "$history"
+python3 - "$fixture/notify.json" "$fixture/changed.json" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone, timedelta
+floor = (datetime.now(timezone.utc) + timedelta(seconds=90)).strftime("%Y-%m-%d %H:%M:%S")
+settings = {
+    "custom-backup-notifications": {"enabled": True, "local_presence_enabled": True,
+        "local_presence_from_utc": floor, "local_presence_events_email": "presence.present"},
+    "rconfig-backup-email": {"enabled": True, "host": "127.0.0.1", "port": 2465,
+        "mode": "smtps", "username": "synthetic", "password": "synthetic-only",
+        "from": "source@example.invalid", "recipient": "sink@example.invalid"},
+}
+for path in sys.argv[1:]:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"version": 1, "settings": settings}, stream)
+    settings["rconfig-backup-email"]["host"] = "127.0.0.2"
+PY
+notify_cli() {
+    python3 -B docker/production/portable_notify.py --project "$project" --plan "$email_plan" --profile "$fixture/notify.json" --presence-source "$presence_source" "$@"
+}
+initial_notify="$(identity)"
+if notify_cli --apply; then exit 1; fi
+if notify_cli --plan "$unsupported_plan" --apply --approval notifications-loopback-v1; then exit 1; fi
+notify_cli --check | grep -Fx 'PORTABLE_NOTIFICATION_CHECK=PASS'
+test "$initial_notify" = "$(identity)"
+notify_cli --apply --approval notifications-loopback-v1 | grep -Fx 'PORTABLE_NOTIFICATION_APPLY=PASS (no rule or device activation)'
+active_notify="$(identity)"
+notify_cli --apply --approval notifications-loopback-v1 | grep -Fx 'PORTABLE_NOTIFICATION_APPLY=PASS (no rule or device activation)'
+if notify_cli --profile "$fixture/changed.json" --apply --approval notifications-loopback-v1; then exit 1; fi
+test "$active_notify" = "$(identity)"
+# Use the existing real scheduled notification test with the same fixture
+# (two historical observations and three suspended Presence rules).
+notification_php="$(tail -n +2 tests/staging/integration/production-notifications.php)"
+notification_probe() { notified exec -T --user 1000:33 app php -r "$notification_php" -- "$@"; }
+# Wait for the prospective floor, even if commissioning completed quickly.
+python3 - "$fixture/notify.json" <<'PYFLOOR'
+import json, sys, time
+from datetime import datetime, timezone
+floor = json.load(open(sys.argv[1]))["settings"]["custom-backup-notifications"]["local_presence_from_utc"]
+remaining = (datetime.strptime(floor, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+assert remaining <= 90
+time.sleep(max(0, remaining + 1))
+PYFLOOR
+notification_probe seed
+for ((i=0;i<180;i++)); do
+    status=0
+    notification_probe verify || status=$?
+    if [ "$status" = 0 ]; then break; fi
+    test "$status" = 10
+    sleep 2
+done
+test "$status" = 0
+notified stop scheduler
+for ((i=0;i<45;i++)); do
+    status=0
+    notification_probe drain || status=$?
+    if [ "$status" = 0 ]; then break; fi
+    test "$status" = 10
+    sleep 2
+done
+test "$status" = 0
+test "$history" = "$(receipt_ledger notified)"
+test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
+printf 'pwd\nbye\n' | client
+echo 'PORTABLE_NOTIFICATION_COMMISSION_AND_REAL_WORKER=PASS'

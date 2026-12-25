@@ -177,19 +177,38 @@ case "$presence_profile" in
 esac
 # Provider credentials are never supplied by ambient environment or Compose interpolation.
 notification_profile=${RCONFIG_PRODUCTION_NOTIFICATIONS:-}
-for path in /run/secrets/notification_runtime_config /run/secrets/notification_runtime_approval; do
-    case "$notification_profile" in
-        notifications-v1)
-            [ -f "$path" ] && [ ! -L "$path" ] && mount_mode "$path" ro ||
-                fail 'notification profile requires protected read-only file mounts'
-            ;;
-        '')
+notification_seal=/run/rconfig-notifications
+case "$notification_profile" in
+    notifications-v1)
+        if [ "$portable" = portable-v1 ]; then
+            [ -d "$notification_seal" ] && [ ! -L "$notification_seal" ] &&
+                mount_mode "$notification_seal" ro &&
+                [ "$(stat -c '%u:%g:%a' "$notification_seal")" = 0:33:750 ] &&
+                [ "$(ls -A "$notification_seal")" = "$(printf 'notification_runtime_approval\nnotification_runtime_config')" ] ||
+                fail 'portable notification profile requires protected read-only volume'
+            LC_ALL=C awk -v target="$notification_seal/" 'index($5, target) == 1 { found=1 } END { exit found }' /proc/self/mountinfo ||
+                fail 'nested notification mount forbidden'
+            for path in /run/secrets/notification_runtime_config /run/secrets/notification_runtime_approval; do
+                [ ! -e "$path" ] && [ ! -L "$path" ] && no_mount_tree "$path" ||
+                    fail 'legacy notification mounts forbidden in portable profile'
+            done
+        else
+            [ ! -e "$notification_seal" ] && [ ! -L "$notification_seal" ] && no_mount_tree "$notification_seal" ||
+                fail 'portable notification mount forbidden in legacy profile'
+            for path in /run/secrets/notification_runtime_config /run/secrets/notification_runtime_approval; do
+                [ -f "$path" ] && [ ! -L "$path" ] && mount_mode "$path" ro ||
+                    fail 'notification profile requires protected read-only file mounts'
+            done
+        fi
+        ;;
+    '')
+        for path in "$notification_seal" /run/secrets/notification_runtime_config /run/secrets/notification_runtime_approval; do
             [ ! -e "$path" ] && [ ! -L "$path" ] && no_mount_tree "$path" ||
                 fail 'notification mounts forbidden without profile'
-            ;;
-        *) fail 'invalid notification profile' ;;
-    esac
-done
+        done
+        ;;
+    *) fail 'invalid notification profile' ;;
+esac
 # Neither profile permits additional mounted application configuration or
 # nested storage content.
 LC_ALL=C awk -v conf="$root/config" -v storage="$root/storage/" '

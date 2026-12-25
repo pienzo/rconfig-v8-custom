@@ -61,6 +61,8 @@ jobs:
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_presence_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
+          python3 -B -m unittest discover -s docker/production -p test_portable_notify.py -v
+          sudo python3 -B -m unittest discover -s docker/production -p test_portable_notification_init.py -v
       - name: Validate actual portable Compose hash CLI before image build
         shell: bash
         env:
@@ -114,6 +116,32 @@ jobs:
                               spec["volumes"].sort(key=lambda v: v["target"])
                       assert service == actual, name
           print("PORTABLE_PRESENCE_COMPOSE_HASHES=PASS")
+          from itertools import product
+          for m, n, p in product((False, True), repeat=3):
+              env = pc.environment(m, Path("/tmp/rconfig-presence-ci")) | {
+                  "RCONFIG_PORTABLE_NOTIFICATION_APPROVAL": "notifications-loopback-v1",
+                  "RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME": "managed_config" if m else "app_config"}
+              target = pc.Stack("rconfig-portable-hash-ci", env, notifications=True)
+              old, new = stack.config(m, n, p), target.config(m, n, p)
+              before, after = stack.hashes(m, n, p), target.hashes(m, n, p)
+              assert set(before) == set(after)
+              assert {k for k in before if before[k] != after[k]} == set(pc.PRESENCE_ROLES)
+              assert set(new["volumes"]) == set(old["volumes"]) | {"notification_config"}
+              assert set(new["services"]) == set(old["services"]) | pc.NOTIFICATION_SETUP
+              assert set(new["networks"]) == set(old["networks"]) | {"device_egress"}
+              for name, service in old["services"].items():
+                  actual = new["services"][name]
+                  if name in pc.PRESENCE_ROLES:
+                      assert actual["environment"].pop("RCONFIG_PRODUCTION_NOTIFICATIONS") == "notifications-v1"
+                      actual["volumes"] = [v for v in actual["volumes"] if v["target"] != "/run/rconfig-notifications"]
+                  if name == "horizon" and not n:
+                      assert actual["networks"].pop("device_egress")["gw_priority"] == 1
+                      actual["networks"]["backend"] = service["networks"]["backend"]
+                  for spec in (service, actual):
+                      if "volumes" in spec:
+                          spec["volumes"].sort(key=lambda v: v["target"])
+                  assert service == actual, name
+          print("PORTABLE_NOTIFICATION_COMPOSE_HASHES=PASS")
           print("PORTABLE_COMMISSION_COMPOSE_HASH_CLI=PASS")
           PYHASH
       - name: Validate protected config derivation before build

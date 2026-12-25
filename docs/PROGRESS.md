@@ -5,7 +5,13 @@
 **Checkpoint:** 2026-12-25  
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #443 merged after **5/5 workflows and 11/11 jobs PASS**, including real Native Core backup beside Managed SFTP and repeated guided commissioning. Issue #444 adds portable Local Presence on an existing read-only directory. Release gate #424 remains open: notification commissioning, general existing-directory storage for writable data, trusted TLS, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval.
+**Current gate:** PR #445 merged after 10/10 workflows and 20/20 jobs PASS, including three portable backup modes on one Compose project. Issue #446 adds sealed notification commissioning; hosted validation pending. Release gate #424 remains open for writable-storage portability, trusted TLS, independent end-to-end/restore, provider acceptance, licensing/dependency review and G1–G6 approval.
+
+
+## 2026-12-25 — All portable backup modes accepted; notification commissioning candidate (#446)
+
+- PR #445 exact head `c5612abf994bcfdb9ba9f2a240e0d777c741a8b5`: **10/10 workflows and 20/20 jobs PASS** ([production bootstrap #51714747877](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51714747877), [CI #51714747886](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51714747886)). Job 159866990064 passed actual Compose hashes, 35 commissioning tests and both root seal tests. Job 159867164529 passed Presence-only commissioning/repeat, real Managed receipt and recreation, actual native Core backup, manual/scheduled Presence and all three modes preserving source identity and backup history. PHP 2451 passed / 12 skipped (11929 assertions), supplemental 5/19. Squash merge `7119f166bcdbea88c9a903e0cc341358e4e8b1e4`, all 13 changed blobs exact, tree `132640063e423025693c55b047450aaa6fdd28ed`.
+- Issue #446: separate prospective notification commissioning stage consumes the authenticated plan and private provider JSON; protected named volume, no provider credentials in Compose, no legacy mounts, no automatic rule or device activation. Exact profile seal and unchanged roles on repeat; provider preflight reuses existing adapters. Local 35 existing + 11 focused tests PASS, two real-root seal tests skipped locally. Actual eight-profile Compose hash validation, sealed-profile refusal/repeat and real scheduled email delivery worker against a closed loopback endpoint are required in hosted CI. No external delivery, customer data, VM changes or production deployment.
 
 ## 2026-12-25 — Native + Managed commissioning accepted; Local Presence candidate (#444)
 

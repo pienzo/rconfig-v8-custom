@@ -633,3 +633,59 @@ CI checks actual authenticated wizard export, Presence-only and all
 three runtime profiles, manual/scheduled present and scheduled absent,
 same source ownership/hash/inode, and unchanged Native and Managed
 ledgers. Hosted CI and independent release acceptance remain necessary.
+
+## Portable notification commissioning (candidate #446)
+
+Once **all selected backup modes** have been commissioned from an authenticated
+wizard plan with notifications disabled, export a new plan for the same modes
+with the desired channels. The same existing provider adapters and template
+editor are retained; this stage does not activate backup rules, change device
+approvals or send a test message. The operator must supply valid provider
+settings and obtain any required provider approval independently.
+
+Use an owner-only regular JSON file (mode 0600, not a symlink, outside source
+control). Its exact top-level shape is `{"version":1,"settings":{...}}`;
+section/field names match the legacy production notification profile
+(`custom-backup-notifications`, `rconfig-native-backup-notifications`,
+`rconfig-backup-email`, `rconfig-telegram`, `rconfig-whatsapp`).
+For each selected source, supply a prospective UTC floor (YYYY-MM-DD HH:MM:SS)
+and explicitly choose Presence outcomes per enabled channel where applicable.
+No stale floor is accepted when initially sealing a profile. No provider
+credentials are passed on a command line, interpolated into Compose or stored
+in the downloadable nonsecret wizard plan.
+
+Use the reviewed local images and project already commissioned by the earlier
+operator CLI. For a profile including Local Presence, supply the identical
+existing read-only source via `--presence-source`; omit this argument otherwise.
+
+```sh
+python3 -B docker/production/portable_notify.py --project PROJECT \
+  --plan PLAN.json --profile PRIVATE.json --check
+python3 -B docker/production/portable_notify.py --project PROJECT \
+  --plan PLAN.json --profile PRIVATE.json --apply \
+  --approval notifications-loopback-v1
+```
+
+Check validates the current healthy, quiescent runtime and profile shape without
+writing. Apply seals the configuration to the exact selected dotenv in a
+root-owned ordinary named volume using a networkless one-shot initializer,
+runs existing PHP adapter preparation without sending messages, then recreates
+only app, Horizon and scheduler. Repeating apply with identical settings checks
+the existing seal and preserves container identities. Partial or changed seals
+refuse automatic overwrite. Stop concurrent user operations during commissioning.
+
+For subsequent Compose operations include `compose.portable-notifications.yaml`
+after the selected backup overlays; set
+`RCONFIG_PORTABLE_NOTIFICATION_APPROVAL=notifications-loopback-v1` and
+`RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME=managed_config` when Managed is selected
+(or `app_config` otherwise). These variables are nonsecret. The profile volume
+is read-only to each application role, and only Horizon joins the dedicated
+routed device/provider bridge. No new published port or host storage change.
+Do not start the initializer without the exact reviewed profile.
+
+This is still a local-loopback candidate, not full production onboarding.
+Profile rotation/revocation, changing backup modes after sealing notifications,
+trusted TLS, real provider acceptance and a unified first-run workflow remain
+release gates. CI checks prospective exclusion and a real worker using a
+deliberately closed loopback SMTP endpoint (uncertain delivery, never success);
+it does not assert delivery to an external provider.
