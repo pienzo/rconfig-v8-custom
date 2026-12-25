@@ -1,0 +1,9 @@
+# Optional mapping of Core application storage to an existing dedicated directory.
+# Select before first install, with the read-only portable_storage.py preflight.
+volumes:
+  storage:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${RCONFIG_PORTABLE_APP_STORAGE:?Select a reviewed existing application storage directory}

@@ -1,0 +1,9 @@
+# Optional Managed data mapping. Keep quarantine and published on the same root.
+# Include only with compose.portable-managed.yaml.
+volumes:
+  managed_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${RCONFIG_PORTABLE_MANAGED_STORAGE:?Select a reviewed existing Managed storage directory}

@@ -10,7 +10,13 @@ export RCONFIG_PORTABLE_LAB_APPROVAL=loopback-only-v1
 export RCONFIG_HTTPS_PORT=28443
 export RCONFIG_TIMEZONE=Europe/Rome
 origin="https://127.0.0.1:$RCONFIG_HTTPS_PORT"
-dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "$@"; }
+storage_mode=${RCONFIG_TEST_STORAGE:-named}
+test "$storage_mode" = named || test "$storage_mode" = bind
+base_overlay=()
+app_args=()
+managed_args=()
+storage_preference=named_volume
+dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "${base_overlay[@]}" "$@"; }
 nc() { dc -f compose.portable-native.yaml "$@"; }
 for kind in container volume network; do
     test -z "$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")"
@@ -23,6 +29,18 @@ fixture="$(mktemp -d)"
 chmod 700 "$fixture"
 mkdir -m 0755 "$fixture/presence-source"
 presence_source="$fixture/presence-source"
+if [ "$storage_mode" = bind ]; then
+    export RCONFIG_PORTABLE_APP_STORAGE="$fixture/application-data"
+    export RCONFIG_PORTABLE_MANAGED_STORAGE="$fixture/managed-data"
+    sudo install -d -o root -g root -m 0755 "$RCONFIG_PORTABLE_APP_STORAGE" "$RCONFIG_PORTABLE_MANAGED_STORAGE"
+    app_args=(--app-storage "$RCONFIG_PORTABLE_APP_STORAGE")
+    managed_args=(--managed-storage "$RCONFIG_PORTABLE_MANAGED_STORAGE")
+    base_overlay=(-f compose.portable-app-storage.yaml)
+    storage_preference=existing_directory
+    python3 -B docker/production/portable_storage.py --project "$project" "${app_args[@]}" "${managed_args[@]}" --check | grep -Fx 'PORTABLE_STORAGE_PREFLIGHT=PASS (no changes)'
+    # Strong negative evidence: no bind target can alias a different root.
+    if python3 -B docker/production/portable_storage.py --project "$project" "${app_args[@]}" --managed-storage "$RCONFIG_PORTABLE_APP_STORAGE" --check; then exit 1; fi
+fi
 mkdir -m 0755 "$presence_source/positive" "$presence_source/negative"
 printf 'synthetic local configuration\n' >"$presence_source/positive/backup_ci.cfg"
 chmod 0644 "$presence_source/positive/backup_ci.cfg"
@@ -30,13 +48,24 @@ pc() { RCONFIG_PRESENCE_SOURCE="$presence_source" RCONFIG_PORTABLE_PRESENCE_APPR
 cleanup() {
     pc down --volumes --timeout 120 >/dev/null 2>&1 || true
     nc down --volumes --timeout 120 >/dev/null 2>&1 || true
-    rm -rf -- "$fixture"
+    if [ "$storage_mode" = bind ]; then
+        # Disposable CI fixture only, no deletion of operator-supplied paths.
+        test "$RCONFIG_PORTABLE_APP_STORAGE" = "$fixture/application-data"
+        test "$RCONFIG_PORTABLE_MANAGED_STORAGE" = "$fixture/managed-data"
+        sudo rm -rf -- "$fixture"
+    else
+        rm -rf -- "$fixture"
+    fi
 }
 trap cleanup EXIT
 dc config --format json >"$fixture/compose.json"
-python3 - "$fixture/compose.json" <<'PY'
-import json,sys
-s=json.load(open(sys.argv[1]))["services"]
+python3 - "$fixture/compose.json" "$storage_mode" <<'PY'
+import json,sys,os
+cfg=json.load(open(sys.argv[1]))
+s=cfg["services"]
+expected = {"type":"none","o":"bind","device":os.environ["RCONFIG_PORTABLE_APP_STORAGE"]} if sys.argv[2]=="bind" else {}
+assert (cfg["volumes"]["storage"].get("driver_opts") or {})==expected
+assert all(not v.get("driver_opts") for k,v in cfg["volumes"].items() if k!="storage")
 assert set(s)=={"init","db","redis","bootstrap","app","horizon","scheduler"}
 assert s["init"]["network_mode"]=="none"
 assert not s["init"].get("ports")
@@ -146,11 +175,11 @@ assert plan["recommendation"]["suggested_backup_space_mib"]==5660
 assert plan["recommendation"]["selected_storage_requires_separate_check"] is True
 PYPLAN
 # Export the specific supported profile from the actual authenticated planner.
-test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d '{"devices":1,"backups_per_device_per_day":1,"average_backup_kib":256,"retention_days":90,"storage":"named_volume","backup_modes":["managed_sftp"],"notification_channels":[]}' -o "$fixture/managed-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
+test "$(web -b "$fixture/cookies" -H "Origin: $origin" -e "$origin/settings/portable-setup" -H @"$fixture/setup-headers" -d "{\"devices\":1,\"backups_per_device_per_day\":1,\"average_backup_kib\":256,\"retention_days\":90,\"storage\":\"$storage_preference\",\"backup_modes\":[\"managed_sftp\"],\"notification_channels\":[]}" -o "$fixture/managed-plan.json" -w '%{http_code}' "$origin/api/settings/portable-setup/plan")" = 200
 # Other supported selections must also come from the authenticated wizard.
 for selection in native combined presence all email; do
     channels='[]'
-    storage=named_volume
+    storage="$storage_preference"
     modes='["native"]'
     if [ "$selection" = combined ]; then modes='["native","managed_sftp"]'; fi
     if [ "$selection" = presence ]; then modes='["local_presence"]'; storage=existing_directory; fi
@@ -164,7 +193,7 @@ echo "PORTABLE_SETUP_GUIDED_PLAN=PASS"
 # Native-only on the initial stack: no enrollment, no SFTP image requirement.
 native_commission() {
     env -u RCONFIG_SFTP_IMAGE python3 -B docker/production/portable_commission.py \
-        --project "$project" --plan "$fixture/native-plan.json" "$@"
+        --project "$project" --plan "$fixture/native-plan.json" "${app_args[@]}" "$@"
 }
 identity() {
     docker ps -aq --filter "label=com.docker.compose.project=$project" | sort
@@ -172,6 +201,11 @@ identity() {
     docker network ls -q --filter "label=com.docker.compose.project=$project" | sort
 }
 original="$(identity)"
+if [ "$storage_mode" = bind ]; then
+    # Fresh startup must have mounted the actual directory, not an ordinary volume.
+    test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_APP_STORAGE")" = "$(dc exec -T horizon stat -c '%d:%i' /var/www/html/rconfig/storage)"
+    if python3 -B docker/production/portable_commission.py --project "$project" --plan "$fixture/native-plan.json" --check; then exit 1; fi
+fi
 native_commission --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
 if native_commission --apply --approval managed-loopback-v1; then exit 1; fi
 test "$original" = "$(identity)"
@@ -198,7 +232,7 @@ echo "PORTABLE_FIRST_INSTALL_AND_RECREATE=PASS"
 # Local Presence alone uses an existing source, without Managed or routed worker.
 presence_commission() {
     env -u RCONFIG_SFTP_IMAGE python3 -B docker/production/portable_commission.py \
-        --project "$project" --plan "$fixture/presence-plan.json" "$@"
+        --project "$project" --plan "$fixture/presence-plan.json" "${app_args[@]}" "$@"
 }
 source_state="$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
 original="$(identity)"
@@ -221,3 +255,10 @@ pc down --timeout 120
 start
 # Keep the already bootstrapped disposable project for actual Managed receipt.
 bash tests/staging/integration/portable-managed.sh "$project" "$fixture/managed-plan.json" "$fixture/commissioning-plan.json" "$fixture/combined-plan.json" "$fixture/all-plan.json" "$presence_source" "$fixture/email-plan.json"
+
+if [ "$storage_mode" = bind ]; then
+    # The inner teardown removes Docker volume references, not host contents.
+    sudo test -f "$RCONFIG_PORTABLE_APP_STORAGE/.production-bootstrap-complete"
+    sudo test -f "$RCONFIG_PORTABLE_MANAGED_STORAGE/portable-ready-v1"
+    echo 'PORTABLE_BIND_STORAGE_DATA_PRESERVED=PASS'
+fi

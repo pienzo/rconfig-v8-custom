@@ -25,6 +25,11 @@ OVERLAY = "compose.portable-managed.yaml"
 NATIVE = "compose.portable-native.yaml"
 PRESENCE = "compose.portable-presence.yaml"
 NOTIFICATIONS = "compose.portable-notifications.yaml"
+STORAGE_OVERLAYS = {"storage": "compose.portable-app-storage.yaml",
+                    "managed_data": "compose.portable-managed-storage.yaml"}
+STORAGE_VARS = {"storage": "RCONFIG_PORTABLE_APP_STORAGE",
+                "managed_data": "RCONFIG_PORTABLE_MANAGED_STORAGE"}
+STORAGE_TARGET = "/var/www/html/rconfig/storage"
 NOTIFICATION_SETUP = {"notification-config-init"}
 PRESENCE_TARGET = "/run/rconfig-local-presence"
 PRESENCE_APPROVAL = "presence-loopback-v1"
@@ -102,9 +107,7 @@ def validate_plan(raw, *, allow_notifications=False):
     demand(type(channels) is list and all(c in ("email", "telegram", "whatsapp") for c in channels)
            and len(set(channels)) == len(channels)
            and (allow_notifications or not channels), "unsupported notification selection")
-    demand(w["storage"] == "named_volume"
-           or (w["storage"] == "existing_directory" and modes == ["local_presence"]),
-           "existing-directory backup storage is supported for Local Presence only")
+    demand(w["storage"] in ("named_volume", "existing_directory"), "unsupported storage preference")
     r = plan["resources"]
     flags = ("cpu_quota_observed", "memory_limit_observed")
     numbers = ("cpu_affinity_millicores", "cpu_quota_millicores", "cpu_visible_ceiling_millicores",
@@ -128,10 +131,10 @@ def validate_plan(raw, *, allow_notifications=False):
     return w
 
 
-def environment(managed=True, source=None):
+def environment(managed=True, source=None, storage=None):
     # Ignore ambient Compose file/profile/project overrides and implicit .env.
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")
-           and k not in ("RCONFIG_PRESENCE_SOURCE", "RCONFIG_PORTABLE_PRESENCE_APPROVAL",
+           and k not in (*STORAGE_VARS.values(), "RCONFIG_PRESENCE_SOURCE", "RCONFIG_PORTABLE_PRESENCE_APPROVAL",
                          "RCONFIG_PORTABLE_NOTIFICATION_APPROVAL", "RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME")}
     demand(env.get("RCONFIG_PORTABLE_LAB_APPROVAL") == "loopback-only-v1", "reviewed portable lab not selected")
     for name in IMAGE_VARS if managed else IMAGE_VARS[:-1]:
@@ -141,6 +144,8 @@ def environment(managed=True, source=None):
     if source is not None:
         env["RCONFIG_PRESENCE_SOURCE"] = str(source)
         env["RCONFIG_PORTABLE_PRESENCE_APPROVAL"] = PRESENCE_APPROVAL
+    for logical, path in (storage or {}).items():
+        env[STORAGE_VARS[logical]] = str(path)
     return env
 
 
@@ -163,6 +168,54 @@ def presence_source(path):
     return path
 
 
+def writable_source(path):
+    presence_source(path)
+    demand(not any(overlaps(path, p) for p in (Path("/bin"), Path("/sbin"), Path("/lib"),
+               Path("/lib64"), Path("/boot"), Path("/usr"), Path("/etc"), Path("/var/lib/docker"),
+               Path("/var/log"), Path("/var/cache"), Path("/var/spool"))),
+           "storage overlaps protected system paths")
+    demand(path != Path("/var/lib") and not any(c in str(path) for c in ("\\", "\x00")),
+           "invalid writable storage path")
+    # Refuse nested host mounts; the named bind must map exactly one directory tree.
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        target = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4]))
+        demand(not (target != path and target.is_relative_to(path)), "nested host mount under writable storage")
+    return path
+
+
+def storage_paths(app, managed, presence=None):
+    paths = {k: writable_source(p) for k, p in (("storage", app), ("managed_data", managed)) if p is not None}
+    all_paths = list(paths.values()) + ([presence] if presence is not None else [])
+    for i, first in enumerate(all_paths):
+        for other in all_paths[i+1:]:
+            a, b = first.stat(), other.stat()
+            demand(not overlaps(first, other) and (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino),
+                   "selected storage or presence directories overlap")
+    return paths
+
+
+def selection(workload, app, managed, presence):
+    paths = storage_paths(app, managed, presence)
+    demand("managed_data" not in paths or "managed_sftp" in workload["backup_modes"],
+           "Managed storage supplied without Managed SFTP")
+    if workload["storage"] == "named_volume":
+        demand(not paths, "named-volume plan does not authorize writable bind storage")
+    else:
+        demand(bool(paths) or workload["backup_modes"] == ["local_presence"],
+               "existing-directory plan requires explicit writable storage selection")
+    return paths
+
+
+def fresh_storage(path):
+    info = path.stat()
+    demand(info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o755
+           and not any(path.iterdir()), "fresh storage must be an empty dedicated root:root 0755 directory")
+
+
+def driver_options(path):
+    return {"type": "none", "o": "bind", "device": str(path)} if path is not None else {}
+
+
 class Stack:
     def __init__(self, project, env, notifications=False):
         demand(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", project), "invalid Compose project")
@@ -170,8 +223,15 @@ class Stack:
         self.env = env
         self.notifications = notifications
         self.source = Path(env["RCONFIG_PRESENCE_SOURCE"]) if "RCONFIG_PRESENCE_SOURCE" in env else None
+        self.storage = storage_paths(*(Path(env[STORAGE_VARS[k]]) if STORAGE_VARS[k] in env else None
+                                       for k in ("storage", "managed_data")), self.source)
+        self.storage_identity = None
         self.prefix = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(ROOT / BASE)]
+        if "storage" in self.storage:
+            self.prefix += ["-f", str(ROOT / STORAGE_OVERLAYS["storage"])]
         self.managed = self.prefix + ["-f", str(ROOT / OVERLAY)]
+        if "managed_data" in self.storage:
+            self.managed += ["-f", str(ROOT / STORAGE_OVERLAYS["managed_data"])]
 
     def command(self, args, stage, data=None, timeout=60):
         # Do not echo arbitrary Docker errors/configuration (may contain secrets).
@@ -282,11 +342,14 @@ class Stack:
             ports = service.get("ports", [])
             demand((name in ("app", "sftp") and len(ports) == 1 and ports[0]["host_ip"] == "127.0.0.1")
                    or (name not in ("app", "sftp") and not ports), "unexpected published ports")
-        # No external volumes, custom driver, options or name aliases.
+        # Only the two reviewed data volumes may use the exact local bind driver.
         for name, volume in config["volumes"].items():
             demand(volume.get("name") == self.project + "_" + name
-                   and not volume.get("external") and not volume.get("driver_opts")
+                   and not volume.get("external")
+                   and (volume.get("driver_opts") or {}) == driver_options(self.storage.get(name))
                    and volume.get("driver", "local") == "local", "unexpected volume configuration")
+        demand(all(k in config["volumes"] for k in self.storage if k != "managed_data" or managed),
+               "selected storage volume absent")
         return config
 
     def images(self, config):
@@ -297,18 +360,86 @@ class Stack:
             result[name] = info[0]["Id"]
         return result
 
+    def storage_guard(self):
+        if not self.storage:
+            return
+        storage_paths(self.storage.get("storage"), self.storage.get("managed_data"), self.source)
+        root = self.local_docker_root()
+        identities = {}
+        for logical, path in self.storage.items():
+            demand(not overlaps(path, root), "selected directory overlaps Docker storage")
+            info = path.stat()
+            identities[logical] = (info.st_dev, info.st_ino)
+        demand(self.storage_identity is None or identities == self.storage_identity,
+               "selected writable storage identity changed")
+        self.storage_identity = identities
+
+    def refuse_foreign_binding(self, device):
+        if not isinstance(device, str) or not device.startswith("/"):
+            return
+        alternate = Path(device).resolve()
+        for path in self.storage.values():
+            demand(not overlaps(path, alternate), "selected directory overlaps another Docker mount")
+            if alternate.is_dir():
+                a, b = path.stat(), alternate.stat()
+                demand((a.st_dev, a.st_ino) != (b.st_dev, b.st_ino),
+                       "selected directory aliases another Docker mount")
+
+    def foreign_mount_guard(self):
+        # Also check existing direct binds on this host (including stopped
+        # containers), not only the named volume inventory.
+        ids = self.command(["docker", "ps", "-aq"], "existing container mounts").decode().splitlines()
+        for offset in range(0, len(ids), 50):
+            for row in self.decode(["docker", "inspect", "--type", "container", *ids[offset:offset+50]],
+                                   "existing container mount identity"):
+                for mount in row.get("Mounts", []):
+                    if mount.get("Type") == "bind":
+                        self.refuse_foreign_binding(mount.get("Source"))
+
     def volumes(self, config, required):
+        self.storage_guard()
         names = set(self.command(["docker", "volume", "ls", "-q"], "list volumes").decode().splitlines())
         for logical, volume in config["volumes"].items():
             name = volume["name"]
             if name not in names:
                 demand(logical not in required, "missing existing Compose volume")
+                if logical in self.storage:
+                    fresh_storage(self.storage[logical])
                 continue
-            info = self.decode(["docker", "volume", "inspect", name], "volume identity")[0]
+            rows = self.decode(["docker", "volume", "inspect", name], "volume identity")
+            demand(len(rows) == 1, "ambiguous volume identity")
+            info = rows[0]
             labels = info.get("Labels") or {}
-            demand(info["Driver"] == "local" and not info.get("Options")
+            demand(info["Driver"] == "local" and (info.get("Options") or {}) == driver_options(self.storage.get(logical))
                    and labels.get("com.docker.compose.project") == self.project
                    and labels.get("com.docker.compose.volume") == logical, "foreign or incompatible Compose volume")
+        if self.storage:
+            # Refuse aliases to other Docker bind-backed volumes, including
+            # overlapping non-project paths. No inspection of file contents.
+            selected = {self.project + "_" + k for k in self.storage}
+            for offset in range(0, len(names - selected), 50):
+                batch = sorted(names - selected)[offset:offset+50]
+                for info in self.decode(["docker", "volume", "inspect", *batch], "foreign volume identity"):
+                    self.refuse_foreign_binding((info.get("Options") or {}).get("device", ""))
+            self.foreign_mount_guard()
+
+    def verify_storage_mounts(self, containers, managed):
+        self.storage_guard()
+        checks = []
+        if "storage" in self.storage:
+            checks.append(("horizon", STORAGE_TARGET, self.storage["storage"]))
+            if managed:
+                checks.append(("coordinator", STORAGE_TARGET, self.storage["storage"]))
+        if managed and "managed_data" in self.storage:
+            root = self.storage["managed_data"]
+            checks += [("coordinator", "/var/lib/rconfig-f02", root),
+                       ("horizon", "/run/rconfig-f02/published", root / "published"),
+                       ("sftp", "/var/lib/rconfig-f02/quarantine", root / "quarantine")]
+        for role, target, source in checks:
+            info = source.stat()
+            actual = self.command(["docker", "exec", containers[role], "stat", "-c", "%d:%i", target],
+                                  "writable storage mount identity")
+            demand(actual == f"{info.st_dev}:{info.st_ino}\n".encode(), "writable storage differs from selected host directory")
 
     def networks(self, config, required, horizon=None):
         names = set(self.command(["docker", "network", "ls", "--format", "{{.Name}}"],
@@ -363,21 +494,26 @@ class Stack:
                     demand(v["Source"] == mount["source"], "existing bind mount differs")
             found[service] = row["Id"]
         demand(set(found) == expected, "incomplete project")
+        if self.storage:
+            self.verify_storage_mounts(found, managed)
         return found
 
-    def source_identity(self):
-        demand(self.source is not None, "explicit Local Presence source required")
-        presence_source(self.source)
+    def local_docker_root(self):
         host = self.env.get("DOCKER_HOST")
         if not host or self.env.get("DOCKER_CONTEXT"):
             host = self.command(["docker", "context", "inspect", "--format",
                                  '{{(index .Endpoints "docker").Host}}'],
                                 "local Docker context").decode().strip()
-        demand(host.startswith("unix://"), "Local Presence requires the local Linux Docker daemon")
+        demand(host.startswith("unix://"), "existing-directory storage requires the local Linux Docker daemon")
         data_root = Path(self.command(["docker", "info", "--format", "{{.DockerRootDir}}"],
                                       "Docker storage identity").decode().strip())
-        demand(data_root.is_absolute() and not overlaps(self.source, data_root.resolve()),
-               "source overlaps Docker storage")
+        demand(data_root.is_absolute(), "invalid Docker storage identity")
+        return data_root.resolve()
+
+    def source_identity(self):
+        demand(self.source is not None, "explicit Local Presence source required")
+        presence_source(self.source)
+        demand(not overlaps(self.source, self.local_docker_root()), "source overlaps Docker storage")
         st = self.source.stat()
         return f"{st.st_dev}:{st.st_ino}\n".encode()
 
@@ -520,6 +656,8 @@ def main():
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--enrollment", type=Path, help="required only for Managed SFTP")
     parser.add_argument("--presence-source", type=Path, help="existing approved read-only Local Presence directory")
+    parser.add_argument("--app-storage", type=Path, help="existing reviewed Core application storage volume directory")
+    parser.add_argument("--managed-storage", type=Path, help="existing reviewed Managed data volume directory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="read-only preflight (default)")
     mode.add_argument("--apply", action="store_true", help="commission selected reviewed lab profile")
@@ -537,7 +675,8 @@ def main():
         raw = read_file(args.enrollment, MAX_INPUT) if managed else None
         policy = parse_enrollment(raw) if managed else {"devices": []}
         demand(len(policy["devices"]) <= w["devices"], "enrollment exceeds planned device count")
-        Stack(args.project, environment(managed, source)).commission(policy, raw, args.apply, managed, native, presence)
+        storage = selection(w, args.app_storage, args.managed_storage, source)
+        Stack(args.project, environment(managed, source, storage)).commission(policy, raw, args.apply, managed, native, presence)
     except Refused as exc:
         print("PORTABLE_COMMISSION=REFUSED: " + str(exc), file=sys.stderr)
         return 1

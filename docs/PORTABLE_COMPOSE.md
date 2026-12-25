@@ -689,3 +689,84 @@ trusted TLS, real provider acceptance and a unified first-run workflow remain
 release gates. CI checks prospective exclusion and a real worker using a
 deliberately closed loopback SMTP endpoint (uncertain delivery, never success);
 it does not assert delivery to an external provider.
+
+## Optional existing-directory writable storage (candidate #448)
+
+Ordinary Docker-managed named volumes remain the default. For local Linux
+Docker with POSIX ownership and standard bind-mount semantics, the operator
+may independently select two existing dedicated directories:
+
+- Core application storage (including native configuration backup files):
+  `compose.portable-app-storage.yaml`, `RCONFIG_PORTABLE_APP_STORAGE`.
+- Managed SFTP data (quarantine, protected state, published backups on the
+  same filesystem): `compose.portable-managed-storage.yaml`,
+  `RCONFIG_PORTABLE_MANAGED_STORAGE`.
+
+These overlays use Docker's documented named local-driver bind pattern
+(`type: none`, `o: bind`, `device: <absolute-existing-directory>`), preserving
+volume names, subpath mounts, service permissions, and container roles.
+See <https://docs.docker.com/reference/compose-file/volumes/#driver_opts> and
+<https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory>.
+DB, Redis, TLS/secret and Managed transport volumes remain ordinary named
+volumes; Local Presence retains its distinct read-only source. No disk
+creation, filesystem formatting, dedicated partition, host user, systemd,
+or mandatory host path. Filesystems with unsupported ownership, links,
+locking or atomic publication semantics must fail the existing runtime
+checks rather than weaken them (network shares are not certified here).
+
+Choose initially **empty, dedicated root:root 0755 directories** before a
+fresh install (or choose the default named volumes and omit every storage
+option). This is an optional placement choice, not a request to change
+permissions of an existing shared directory. Do not select a directory
+already used by another application, an ancestor of another volume, a
+symlink, a source containing nested mounts, a protected system directory,
+or a Local Presence source. No automatic data migration or in-place remap.
+Do not point a fresh project at a previously populated backup directory.
+
+Using the reviewed local images and nonsecret Compose variables documented
+above, run the **read-only** check:
+
+```sh
+python3 -B docker/production/portable_storage.py --project PROJECT \
+  --app-storage /approved/empty-app-data \
+  --managed-storage /approved/empty-managed-data --check
+```
+
+Omit either argument to retain the ordinary named volume for that data
+class. The check reports available bytes/inodes for each directory, not
+dedicated capacity or quotas (values on shared filesystems are not
+additive). Use the same reviewed paths for the subsequent Compose
+operations. For initial Core app deployment, set the selected application
+storage variable and include its overlay alongside the base:
+```sh
+export RCONFIG_PORTABLE_APP_STORAGE=/approved/empty-app-data
+docker compose --env-file /dev/null -p PROJECT \
+  -f compose.portable.yaml -f compose.portable-app-storage.yaml \
+  up -d --wait --wait-timeout 300
+```
+If only Managed placement is selected, omit the Core overlay during base
+bootstrap. Export an authenticated wizard plan with "existing directory"
+when using a writable bind-backed volume (Presence-only read-only directory
+plans retain their previous semantics); pass the same `--app-storage`
+and/or `--managed-storage` directly to the applicable commissioning CLI.
+Managed storage is attached only at initial Managed commissioning. For
+subsequent operations include the selected storage overlay(s) and nonsecret
+variables consistently; the CLI adds them based on explicit arguments and
+ignores ambient storage variables. The notification commissioning CLI
+accepts those same arguments.
+
+The CLI checks local Docker context, exact inspect-time driver options and
+project ownership, absence of overlapping foreign Docker mounts, and host/
+container inode identity for Core, Managed root, published and quarantine
+subpaths. It refuses to attach a nonempty uninitialized directory, a
+changed binding or inconsistent state. This is placement for fresh
+deployments, not a migration utility. An operator must stop and diagnose
+a refused or partial deployment; never remove a populated volume to
+resolve a mismatch. Back up the selected directory trees and all other
+project data/secret volumes together. Do not infer safety of `down -v`
+for application state from the host bind's independent lifetime.
+
+Hosted CI exercises both placements end-to-end on disposable synthetic
+fixtures, including retained host files after Docker volume references
+are removed. This candidate does not change the existing production
+release gate, nor certify other engines, remote Docker, or storage drivers.

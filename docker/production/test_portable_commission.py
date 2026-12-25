@@ -37,7 +37,7 @@ class PlanTests(unittest.TestCase):
 
     def test_unsupported_or_changed_inputs(self):
         for section, key, value in (
-            ("workload", "storage", "existing_directory"),
+            ("workload", "storage", "unknown"),
             ("workload", "backup_modes", ["managed_sftp", "managed_sftp"]),
             ("workload", "backup_modes", ["native", "unknown"]),
             ("workload", "backup_modes", []),
@@ -70,11 +70,12 @@ class PlanTests(unittest.TestCase):
             doc["workload"]["backup_modes"] = modes
             self.assertEqual(self.validate(doc)["backup_modes"], modes)
             doc["workload"]["storage"] = "existing_directory"
+            self.assertEqual(self.validate(doc)["storage"], "existing_directory")
             if len(modes) == 1:
-                self.assertEqual(self.validate(doc)["storage"], "existing_directory")
+                self.assertEqual(pc.selection(doc["workload"], None, None, None), {})
             else:
                 with self.assertRaises(pc.Refused):
-                    self.validate(doc)
+                    pc.selection(doc["workload"], None, None, None)
 
     def test_presence_existing_source_guard(self):
         with tempfile.TemporaryDirectory() as path:

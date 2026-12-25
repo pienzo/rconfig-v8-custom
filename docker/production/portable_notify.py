@@ -100,6 +100,8 @@ def main():
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True, help="private provider JSON file (0600)")
     parser.add_argument("--presence-source", type=Path)
+    parser.add_argument("--app-storage", type=Path)
+    parser.add_argument("--managed-storage", type=Path)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true")
     action.add_argument("--apply", action="store_true")
@@ -115,7 +117,8 @@ def main():
         raw = private_input(args.profile)
         content = parse(raw, modes=modes, channels=channels)
         managed = "managed_sftp" in modes
-        env = pc.environment(managed, source)
+        storage = pc.selection(w, args.app_storage, args.managed_storage, source)
+        env = pc.environment(managed, source, storage)
         target_env = env | {"RCONFIG_PORTABLE_NOTIFICATION_APPROVAL": APPROVAL,
                             "RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME": "managed_config" if managed else "app_config"}
         commission(pc.Stack(args.project, env), pc.Stack(args.project, target_env, notifications=True),

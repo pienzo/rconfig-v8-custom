@@ -63,6 +63,7 @@ jobs:
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_notify.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_notification_init.py -v
+          python3 -B -m unittest discover -s docker/production -p test_portable_storage.py -v
       - name: Validate actual portable Compose hash CLI before image build
         shell: bash
         env:
@@ -142,6 +143,25 @@ jobs:
                           spec["volumes"].sort(key=lambda v: v["target"])
                   assert service == actual, name
           print("PORTABLE_NOTIFICATION_COMPOSE_HASHES=PASS")
+          import tempfile
+          with tempfile.TemporaryDirectory() as temp:
+              root = Path(temp).resolve()
+              app, managed, presence = [root / name for name in ("app", "managed", "presence")]
+              for path in (app, managed, presence):
+                  path.mkdir()
+              for m, n, p in product((False, True), repeat=3):
+                  paths = {"storage": app} | ({"managed_data": managed} if m else {})
+                  env = pc.environment(m, presence if p else None, paths)
+                  target = pc.Stack("rconfig-portable-hash-ci", env)
+                  default = pc.Stack("rconfig-portable-hash-ci", pc.environment(m, presence if p else None))
+                  old, new = default.config(m,n,p), target.config(m,n,p)
+                  assert old["services"] == new["services"]
+                  assert old["networks"] == new["networks"]
+                  assert set(old["volumes"]) == set(new["volumes"])
+                  for key, v in new["volumes"].items():
+                      assert (v.get("driver_opts") or {}) == pc.driver_options(paths.get(key))
+                  assert default.hashes(m,n,p) == target.hashes(m,n,p)
+          print("PORTABLE_WRITABLE_STORAGE_COMPOSE_HASHES=PASS")
           print("PORTABLE_COMMISSION_COMPOSE_HASH_CLI=PASS")
           PYHASH
       - name: Validate protected config derivation before build
@@ -168,7 +188,7 @@ jobs:
     needs: managed_host
     name: Real first-install, sealed administrator and isolated roles
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 85
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
       RCONFIG_DB_IMAGE: mariadb:10.11
@@ -249,3 +269,4 @@ jobs:
           bash -n tests/staging/integration/portable-managed.sh
           bash -n tests/staging/integration/portable-first-install.sh
           bash tests/staging/integration/portable-first-install.sh
+          RCONFIG_TEST_STORAGE=bind bash tests/staging/integration/portable-first-install.sh
