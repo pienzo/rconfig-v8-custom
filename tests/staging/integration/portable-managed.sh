@@ -20,8 +20,18 @@ test "$RCONFIG_SFTP_IMAGE" = rconfig-custom-ci:portable-sftp
 fixture="$(mktemp -d)"
 chmod 700 "$fixture"
 umask 077
-dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "$@"; }
-mc() { dc -f compose.portable-managed.yaml "$@"; }
+base_overlay=()
+managed_overlay=()
+storage_args=()
+if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
+    test -d "$RCONFIG_PORTABLE_APP_STORAGE"
+    test -d "$RCONFIG_PORTABLE_MANAGED_STORAGE"
+    base_overlay=(-f compose.portable-app-storage.yaml)
+    managed_overlay=(-f compose.portable-managed-storage.yaml)
+    storage_args=(--app-storage "$RCONFIG_PORTABLE_APP_STORAGE" --managed-storage "$RCONFIG_PORTABLE_MANAGED_STORAGE")
+fi
+dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "${base_overlay[@]}" "$@"; }
+mc() { dc -f compose.portable-managed.yaml "${managed_overlay[@]}" "$@"; }
 nc() { mc -f compose.portable-native.yaml "$@"; }
 pc() { RCONFIG_PRESENCE_SOURCE="$presence_source" RCONFIG_PORTABLE_PRESENCE_APPROVAL=presence-loopback-v1 nc -f compose.portable-presence.yaml "$@"; }
 notified() { RCONFIG_PORTABLE_NOTIFICATION_APPROVAL=notifications-loopback-v1 RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME=managed_config pc -f compose.portable-notifications.yaml "$@"; }
@@ -84,7 +94,7 @@ provision() { mc run --rm --no-deps -T managed-storage-init "$@" < "$fixture/enr
 # The actual HTTPS-exported plan now drives the single operator command.
 # Compare project container and volume identities around check/refusals.
 commission() {
-    python3 -B docker/production/portable_commission.py --project "$project" --enrollment "$fixture/enrollment.json" "$@"
+    python3 -B docker/production/portable_commission.py --project "$project" --enrollment "$fixture/enrollment.json" "${storage_args[@]}" "$@"
 }
 identity() {
     docker ps -aq --filter "label=com.docker.compose.project=$project" | sort
@@ -309,7 +319,7 @@ for path in sys.argv[1:]:
     settings["rconfig-backup-email"]["host"] = "127.0.0.2"
 PY
 notify_cli() {
-    python3 -B docker/production/portable_notify.py --project "$project" --plan "$email_plan" --profile "$fixture/notify.json" --presence-source "$presence_source" "$@"
+    python3 -B docker/production/portable_notify.py --project "$project" --plan "$email_plan" "${storage_args[@]}" --profile "$fixture/notify.json" --presence-source "$presence_source" "$@"
 }
 initial_notify="$(identity)"
 if notify_cli --apply; then exit 1; fi
@@ -356,3 +366,11 @@ test "$history" = "$(receipt_ledger notified)"
 test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
 printf 'pwd\nbye\n' | client
 echo 'PORTABLE_NOTIFICATION_COMMISSION_AND_REAL_WORKER=PASS'
+
+if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
+    test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_APP_STORAGE")" = "$(notified exec -T horizon stat -c '%d:%i' /var/www/html/rconfig/storage)"
+    test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_MANAGED_STORAGE")" = "$(notified exec -T coordinator stat -c '%d:%i' /var/lib/rconfig-f02)"
+    test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_MANAGED_STORAGE/published")" = "$(notified exec -T horizon stat -c '%d:%i' /run/rconfig-f02/published)"
+    test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_MANAGED_STORAGE/quarantine")" = "$(notified exec -T sftp stat -c '%d:%i' /var/lib/rconfig-f02/quarantine)"
+    echo 'PORTABLE_BIND_ALL_BACKUP_MODES_AND_NOTIFICATIONS=PASS'
+fi
