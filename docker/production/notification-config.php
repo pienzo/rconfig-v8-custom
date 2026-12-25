@@ -9,8 +9,10 @@ function productionNotificationProfile(): array
         return $profile;
     }
 
-    $path = '/run/secrets/notification_runtime_config';
-    $approval = '/run/secrets/notification_runtime_approval';
+    $portable = getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1';
+    $directory = $portable ? '/run/rconfig-notifications' : '/run/secrets';
+    $path = $directory . '/notification_runtime_config';
+    $approval = $directory . '/notification_runtime_approval';
     if (! file_exists($path) && ! is_link($path) && ! file_exists($approval) && ! is_link($approval)) {
         return $profile = [];
     }
@@ -26,7 +28,7 @@ function productionNotificationProfile(): array
             && filesize($file) <= $limit && is_readable($file));
     }
     $raw = file_get_contents($path);
-    $dotenv = dirname(__DIR__, 2) . '/.env';
+    $dotenv = $portable ? '/run/rconfig-config/.env' : dirname(__DIR__, 2) . '/.env';
     $require(is_file($dotenv) && ! is_link($dotenv) && is_readable($dotenv));
     $envHash = hash_file('sha256', $dotenv);
     $require(is_string($raw) && is_string($envHash));

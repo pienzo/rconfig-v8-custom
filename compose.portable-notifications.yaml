@@ -1,0 +1,53 @@
+# Opt-in sealed provider configuration; no provider credentials in Compose.
+x-notification-role: &notification-role
+  environment:
+    RCONFIG_PRODUCTION_NOTIFICATIONS: notifications-v1
+  volumes:
+    - type: volume
+      source: notification_config
+      target: /run/rconfig-notifications
+      read_only: true
+      volume: {nocopy: true}
+
+services:
+  notification-config-init:
+    profiles: [notification-setup]
+    image: ${RCONFIG_INIT_IMAGE:?Set reviewed local matching coordinator image}
+    pull_policy: never
+    restart: 'no'
+    user: 0:0
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RCONFIG_PORTABLE_NOTIFICATION_APPROVAL: ${RCONFIG_PORTABLE_NOTIFICATION_APPROVAL:?Explicit notifications-loopback-v1 required}
+    entrypoint: [/usr/bin/python3, -E, -s, -B, /var/www/html/rconfig/docker/production/portable_notification_init.py]
+    volumes:
+      - type: volume
+        source: ${RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME:?Select reviewed app_config or managed_config}
+        target: /run/rconfig-notification-init/base
+        read_only: true
+        volume: {nocopy: true}
+      - type: volume
+        source: notification_config
+        target: /run/rconfig-notification-init/config
+        volume: {nocopy: true}
+  app:
+    <<: *notification-role
+  scheduler:
+    <<: *notification-role
+  horizon:
+    <<: *notification-role
+    networks:
+      backend: {}
+      device_egress:
+        gw_priority: 1
+
+networks:
+  device_egress:
+    driver: bridge
+    internal: false
+volumes:
+  notification_config: {}

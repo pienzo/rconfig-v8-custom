@@ -24,6 +24,8 @@ BASE = "compose.portable.yaml"
 OVERLAY = "compose.portable-managed.yaml"
 NATIVE = "compose.portable-native.yaml"
 PRESENCE = "compose.portable-presence.yaml"
+NOTIFICATIONS = "compose.portable-notifications.yaml"
+NOTIFICATION_SETUP = {"notification-config-init"}
 PRESENCE_TARGET = "/run/rconfig-local-presence"
 PRESENCE_APPROVAL = "presence-loopback-v1"
 PRESENCE_ROLES = ("app", "horizon", "scheduler")
@@ -81,7 +83,7 @@ def integer(value, low, high):
     return type(value) is int and low <= value <= high
 
 
-def validate_plan(raw):
+def validate_plan(raw, *, allow_notifications=False):
     plan = json.loads(raw, object_pairs_hook=unique)
     keys(plan, ("version", "plan_only", "applied", "workload", "resources", "recommendation"))
     demand(type(plan["version"]) is int and plan["version"] == 1
@@ -94,8 +96,12 @@ def validate_plan(raw):
     modes = w["backup_modes"]
     demand(type(modes) is list and 1 <= len(modes) <= 3
            and all(m in ("native", "managed_sftp", "local_presence") for m in modes)
-           and len(set(modes)) == len(modes) and w["notification_channels"] == [],
-           "profile not yet supported; choose backup modes without notifications")
+           and len(set(modes)) == len(modes),
+           "unsupported backup modes")
+    channels = w["notification_channels"]
+    demand(type(channels) is list and all(c in ("email", "telegram", "whatsapp") for c in channels)
+           and len(set(channels)) == len(channels)
+           and (allow_notifications or not channels), "unsupported notification selection")
     demand(w["storage"] == "named_volume"
            or (w["storage"] == "existing_directory" and modes == ["local_presence"]),
            "existing-directory backup storage is supported for Local Presence only")
@@ -125,7 +131,8 @@ def validate_plan(raw):
 def environment(managed=True, source=None):
     # Ignore ambient Compose file/profile/project overrides and implicit .env.
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")
-           and k not in ("RCONFIG_PRESENCE_SOURCE", "RCONFIG_PORTABLE_PRESENCE_APPROVAL")}
+           and k not in ("RCONFIG_PRESENCE_SOURCE", "RCONFIG_PORTABLE_PRESENCE_APPROVAL",
+                         "RCONFIG_PORTABLE_NOTIFICATION_APPROVAL", "RCONFIG_PORTABLE_NOTIFICATION_ENV_VOLUME")}
     demand(env.get("RCONFIG_PORTABLE_LAB_APPROVAL") == "loopback-only-v1", "reviewed portable lab not selected")
     for name in IMAGE_VARS if managed else IMAGE_VARS[:-1]:
         value = env.get(name, "")
@@ -157,10 +164,11 @@ def presence_source(path):
 
 
 class Stack:
-    def __init__(self, project, env):
+    def __init__(self, project, env, notifications=False):
         demand(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", project), "invalid Compose project")
         self.project = project
         self.env = env
+        self.notifications = notifications
         self.source = Path(env["RCONFIG_PRESENCE_SOURCE"]) if "RCONFIG_PRESENCE_SOURCE" in env else None
         self.prefix = ["docker", "compose", "--env-file", "/dev/null", "-p", project, "-f", str(ROOT / BASE)]
         self.managed = self.prefix + ["-f", str(ROOT / OVERLAY)]
@@ -179,6 +187,8 @@ class Stack:
             prefix = prefix + ["-f", str(ROOT / NATIVE)]
         if presence:
             prefix = prefix + ["-f", str(ROOT / PRESENCE)]
+        if self.notifications:
+            prefix = prefix + ["-f", str(ROOT / NOTIFICATIONS)]
         return self.command(prefix + args, stage, **kwargs)
 
     def decode(self, args, stage):
@@ -200,15 +210,19 @@ class Stack:
         args = (["--profile", "managed-setup"] if managed else [])
         if presence:
             args += ["--profile", "presence-setup"]
+        if self.notifications:
+            args += ["--profile", "notification-setup"]
         args += ["config", "--format", "json"]
         config = json.loads(self.compose(args, "Compose config", managed, native, presence))
         services = config["services"]
         expected = (BASE_SERVICES | set(ROLES) | SETUP if managed else BASE_SERVICES)
         if presence:
             expected |= PRESENCE_SETUP
+        if self.notifications:
+            expected |= NOTIFICATION_SETUP
         demand(set(services) == expected, "unexpected Compose services")
         networks = {"backend": True, "ingress": False}
-        if native:
+        if native or self.notifications:
             networks["device_egress"] = False
         demand(config["name"] == self.project and set(config["networks"]) == set(networks),
                "unexpected Compose project or networks")
@@ -218,12 +232,12 @@ class Stack:
                    and n.get("name") == self.project + "_" + name and not n.get("external"),
                    "unexpected network definition")
         for name, service in services.items():
-            expected_networks = (set() if name == "init" or name in SETUP | PRESENCE_SETUP else
+            expected_networks = (set() if name == "init" or name in SETUP | PRESENCE_SETUP | NOTIFICATION_SETUP else
                                  {"backend", "ingress"} if name == "app" else
                                  {"ingress"} if name == "sftp" else
-                                 {"backend", "device_egress"} if name == "horizon" and native else {"backend"})
+                                 {"backend", "device_egress"} if name == "horizon" and (native or self.notifications) else {"backend"})
             demand(set(service.get("networks", {})) == expected_networks, "unexpected service networks")
-            if name == "horizon" and native:
+            if name == "horizon" and (native or self.notifications):
                 demand(service["networks"]["device_egress"].get("gw_priority") == 1, "unexpected native gateway priority")
             demand(not service.get("privileged") and service.get("pull_policy") == "never", "unexpected service privileges or pull policy")
             demand(all(v["type"] == "volume" or
@@ -247,6 +261,24 @@ class Stack:
                     demand(seal["type"] == "volume" and seal["source"] == "presence_approval"
                            and seal.get("read_only", False) == (name != "presence-config-init"),
                            "unexpected presence approval access")
+            if self.notifications:
+                mounts = {v["target"]: v for v in service.get("volumes", [])}
+                target = "/run/rconfig-notification-init/config" if name in NOTIFICATION_SETUP else "/run/rconfig-notifications"
+                seal = mounts.get(target)
+                demand((seal is not None) == (name in PRESENCE_ROLES or name in NOTIFICATION_SETUP),
+                       "unexpected notification volume access")
+                if seal is not None:
+                    demand(seal["type"] == "volume" and seal["source"] == "notification_config"
+                           and seal.get("read_only", False) == (name not in NOTIFICATION_SETUP),
+                           "unexpected notification volume mode")
+                if name in NOTIFICATION_SETUP:
+                    base = mounts.get("/run/rconfig-notification-init/base")
+                    demand(set(mounts) == {target, "/run/rconfig-notification-init/base"} and base
+                           and base["type"] == "volume" and base["source"] == ("managed_config" if managed else "app_config")
+                           and base.get("read_only") is True and service.get("network_mode") == "none",
+                           "unexpected notification initializer access")
+                demand(all(v["source"] != "notification_config" or v is seal for v in mounts.values()),
+                       "unexpected extra notification volume mount")
             ports = service.get("ports", [])
             demand((name in ("app", "sftp") and len(ports) == 1 and ports[0]["host_ip"] == "127.0.0.1")
                    or (name not in ("app", "sftp") and not ports), "unexpected published ports")
