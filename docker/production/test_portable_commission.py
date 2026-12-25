@@ -190,6 +190,58 @@ class HashTests(unittest.TestCase):
                     stack.hashes()
 
 
+class ConfigTests(unittest.TestCase):
+    def test_presence_config_does_not_change_base_service_inventory(self):
+        stack = pc.Stack("synthetic", {"RCONFIG_PRESENCE_SOURCE": "/tmp/source"})
+        base_services = {"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"}
+
+        def normalized(managed, native, presence):
+            names = set(base_services)
+            if managed:
+                names.update(pc.ROLES)
+                names.update(pc.SETUP)
+            if presence:
+                names.update(pc.PRESENCE_SETUP)
+            networks = {"backend": True, "ingress": False}
+            if native:
+                networks["device_egress"] = False
+            services = {}
+            volumes = {}
+            for name in names:
+                endpoints = ([] if name == "init" or name in pc.SETUP | pc.PRESENCE_SETUP
+                             else ["backend", "ingress"] if name == "app"
+                             else ["ingress"] if name == "sftp"
+                             else ["backend", "device_egress"] if name == "horizon" and native
+                             else ["backend"])
+                mounts = []
+                if presence and name in ("horizon", "presence-source-check"):
+                    mounts.append({"type": "bind", "source": "/tmp/source", "target": pc.PRESENCE_TARGET,
+                                   "read_only": True, "bind": {"create_host_path": False, "propagation": "rprivate"}})
+                if presence and name in (*pc.PRESENCE_ROLES, "presence-config-init"):
+                    mounts.append({"type": "volume", "source": "presence_approval", "target": "/run/rconfig-presence",
+                                   "read_only": name != "presence-config-init"})
+                    volumes["presence_approval"] = {"name": "synthetic_presence_approval"}
+                services[name] = {"pull_policy": "never", "volumes": mounts,
+                                  "networks": {n: ({"gw_priority": 1} if n == "device_egress" else {}) for n in endpoints},
+                                  "ports": [{"host_ip": "127.0.0.1"}] if name in ("app", "sftp") else []}
+            return {"name": "synthetic", "services": services, "volumes": volumes,
+                    "networks": {n: {"name": "synthetic_" + n, "driver": "bridge", "internal": v}
+                                 for n, v in networks.items()}}
+
+        # Exercise the actual validator, not a mock of Stack.config. A Presence
+        # validation must not contaminate the next dormant/native validation.
+        with patch.object(stack, "compose", side_effect=lambda args, stage, m, n, p: json.dumps(normalized(m, n, p))), \
+                patch.object(pc, "BASE_SERVICES", pc.BASE_SERVICES.copy()):
+            for profile in [(False, False, True), (False, False, False),
+                            (False, True, True), (False, True, False),
+                            (True, False, True), (True, False, False),
+                            (True, True, True), (True, True, False)]:
+                with self.subTest(profile=profile):
+                    self.assertEqual(stack.config(*profile), normalized(*profile))
+                    self.assertEqual(pc.BASE_SERVICES, base_services)
+                    self.assertTrue(pc.BASE_SERVICES.isdisjoint(pc.PRESENCE_SETUP))
+
+
 class NetworkTests(unittest.TestCase):
     def test_existing_foreign_and_shared_native_network_refused(self):
         stack = pc.Stack("synthetic", {})

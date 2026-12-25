@@ -38,7 +38,7 @@ APPROVALS = {
     (False, True, True): "native-presence-loopback-v1",
     (True, True, True): "managed-native-presence-loopback-v1",
 }
-BASE_SERVICES = {"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"}
+BASE_SERVICES = frozenset({"init", "bootstrap", "db", "redis", "app", "horizon", "scheduler"})
 ROLES = ("app", "horizon", "scheduler", "sftp", "coordinator")
 SETUP = {"managed-storage-init", "managed-config-init"}
 IMAGE_VARS = ("RCONFIG_APP_IMAGE", "RCONFIG_INIT_IMAGE", "RCONFIG_DB_IMAGE",
