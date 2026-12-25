@@ -171,6 +171,21 @@ class PlanTests(unittest.TestCase):
         stack.assert_not_called()
 
 
+class IngressTests(unittest.TestCase):
+    def test_ingress_overlay_only_applies_to_managed(self):
+        env = {pc.INGRESS_APPROVAL_VAR: pc.INGRESS_APPROVAL,
+               pc.INGRESS_BIND_VAR: "192.0.2.23", pc.INGRESS_PORT_VAR: "22222"}
+        stack = pc.Stack("rconfig-test", env)
+        self.assertEqual(stack.sftp_ingress, ("192.0.2.23", "22222"))
+        self.assertNotIn(str(pc.ROOT / pc.MANAGED_INGRESS), stack.prefix)
+        self.assertIn(str(pc.ROOT / pc.MANAGED_INGRESS), stack.managed)
+        self.assertIsNone(pc.Stack("rconfig-test", {}).sftp_ingress)
+        for override in ({pc.INGRESS_APPROVAL_VAR: ""}, {pc.INGRESS_BIND_VAR: "0.0.0.0"},
+                         {pc.INGRESS_PORT_VAR: "65536"}):
+            with self.assertRaises(pc.Refused):
+                pc.Stack("rconfig-test", env | override)
+
+
 class HashTests(unittest.TestCase):
     def test_explicit_all_services_hash_argument_and_parsing(self):
         stack = pc.Stack("synthetic", {})

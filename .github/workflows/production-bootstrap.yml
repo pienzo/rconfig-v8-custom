@@ -62,6 +62,7 @@ jobs:
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_managed_init.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_presence_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
+          PYTHONPATH=tools/f02 python3 -B -m unittest discover -s tools/f02/portable -p test_provision.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_notify.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_notification_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_storage.py -v
@@ -191,7 +192,34 @@ jobs:
               assert services["app"]["ports"][0]["host_ip"] == "192.0.2.23"
               assert all(sum(v["target"] == "/run/rconfig-init/tls-input" for v in s.get("volumes", [])) ==
                          int(name == "init") for name, s in services.items())
-              assert set(stack.hashes(m, n, p)) == pc.BASE_SERVICES | (set(pc.ROLES) if m else set())
+              before = stack.hashes(m, n, p)
+              assert set(before) == pc.BASE_SERVICES | (set(pc.ROLES) if m else set())
+              routed_env = env | {pc.INGRESS_APPROVAL_VAR: pc.INGRESS_APPROVAL,
+                                  pc.INGRESS_BIND_VAR: "192.0.2.23", pc.INGRESS_PORT_VAR: "22222"}
+              routed = pc.Stack("rconfig-portable-hash-ci", routed_env, notifications=notify)
+              new, after = routed.config(m, n, p), routed.hashes(m, n, p)
+              assert set(before) == set(after)
+              assert {key for key in before if before[key] != after[key]} == ({"sftp"} if m else set())
+              if m:
+                  sftp = new["services"]["sftp"]
+                  assert len(sftp["ports"]) == 1 and sftp["ports"][0]["host_ip"] == "192.0.2.23"
+                  assert sftp["ports"][0]["target"] == 2222 and str(sftp["ports"][0]["published"]) == "22222"
+                  for key in (pc.INGRESS_APPROVAL_VAR, pc.INGRESS_BIND_VAR, pc.INGRESS_PORT_VAR):
+                      assert sftp["environment"].pop(key) == routed_env[key]
+                  sftp["ports"] = services["sftp"]["ports"]
+              assert cfg == new
+          lab_env = pc.environment() | {pc.INGRESS_APPROVAL_VAR: pc.INGRESS_APPROVAL,
+                                       pc.INGRESS_BIND_VAR: "192.0.2.23", pc.INGRESS_PORT_VAR: "22222"}
+          lab = pc.Stack("rconfig-portable-hash-ci", lab_env)
+          assert lab.config(True)["services"]["app"]["ports"][0]["host_ip"] == "127.0.0.1"
+          conflicting_env = routed_env | {pc.INGRESS_PORT_VAR: env["RCONFIG_HTTPS_PORT"]}
+          try:
+              pc.Stack("rconfig-portable-hash-ci", conflicting_env, notifications=notify).config(True, n, p)
+          except pc.Refused as exc:
+              assert "endpoints collide" in str(exc)
+          else:
+              raise AssertionError("HTTPS/SFTP collision accepted")
+          print("PORTABLE_MANAGED_INGRESS_COMPOSE_HASHES=PASS")
           print("PORTABLE_TRUSTED_TLS_COMPOSE_HASHES=PASS")
           PYTLS
       - name: Validate protected config derivation before build

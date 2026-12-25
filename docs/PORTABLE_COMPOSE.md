@@ -830,3 +830,53 @@ candidate; native, Presence and notifications retain their existing profiles.
 No production authorization is implied. Hosted CI must prove actual Compose
 port replacement, certificate refusal and authenticated HTTPS with a
 disposable CA (the second, bind-backed install reuses the full mode tests).
+
+## Optional Managed SFTP network endpoint (#452)
+
+The default Managed SFTP profile remains bound to loopback. For a fresh
+Managed commissioning on an authorized network, choose an explicit host
+IPv4 address (non-loopback, non-wildcard, unicast) and TCP port. Neither
+HTTPS nor SFTP depends on a dedicated disk, host SSH account, host sshd,
+host timer, or a particular host addressing scheme. In addition to the
+existing reviewed variables and profile approvals, explicitly set:
+
+```sh
+export RCONFIG_PORTABLE_MANAGED_INGRESS_APPROVAL=network-ingress-v1
+export RCONFIG_SFTP_BIND_IP=192.0.2.23
+export RCONFIG_SFTP_PORT=22222
+```
+
+These are example-only values; choose an existing address and unused port
+on the authorized Docker host. Use the same previously documented
+commissioning CLI and selected storage/profile arguments; it automatically
+adds `compose.portable-managed-ingress.yaml` **after**
+`compose.portable-managed.yaml` when Managed mode is selected. If using
+Compose directly, include both overlays in that order, plus the same
+base/TLS/storage/native/Presence/notification overlays already selected.
+The replacement port maps exactly the selected address/port to container
+TCP 2222, removing the default loopback publication, not adding another.
+The SFTP service checks the explicit approval, address and port before
+starting its existing key-only SSH daemon. The commissioning CLI checks
+the normalized and actual Docker port binding, including on repeat; a
+changed configuration is refused, not automatically rebound. TLS and
+SFTP addresses can be selected independently; an identical address/port
+pair is refused.
+
+Obtain the protected SFTP host public key from the existing documented
+Managed transport volume and distribute its verified fingerprint to the
+approved sender(s). Keep the existing per-device enrollment, grants,
+completion manifest, quarantine and receipt workflow unchanged. Starting
+the listener does not enable rules or device publication approvals.
+
+Binding a particular host IP is **not** a source-IP ACL or firewall policy:
+Docker routing may still permit access via other interfaces to that IP.
+Place the address on the approved network and enforce the permitted
+sources with the site's network/firewall policy; see
+[Docker port publishing and mapping](https://docs.docker.com/engine/network/port-publishing/).
+No changes to the host firewall or public exposure are automated. Existing
+Managed deployments must not be silently reconfigured; any endpoint
+migration needs a separately reviewed cutover. Hosted disposable acceptance
+uses the existing project bridge gateway and an independent synthetic
+SFTP client (never the public host address), strict host-key verification,
+wrong-key/wildcard/refused-rebind checks, a complete real backup receipt,
+recreation and all four selected feature groups.

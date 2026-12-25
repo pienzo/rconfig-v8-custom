@@ -2,7 +2,8 @@
 import base64
 import unittest
 
-from portable.provision import identities, parse, records, serialized
+from portable.provision import (identities, parse, records, serialized, ingress_selection,
+                                INGRESS_APPROVAL_VAR, INGRESS_APPROVAL, INGRESS_BIND_VAR, INGRESS_PORT_VAR)
 from publisher.publish import Refused
 
 
@@ -25,6 +26,26 @@ def fixture():
 
 
 class ProvisionTest(unittest.TestCase):
+    def test_explicit_sftp_ingress_selection_and_default(self):
+        self.assertIsNone(ingress_selection({}))
+        self.assertIsNone(ingress_selection({INGRESS_PORT_VAR: "22222"}))
+        selected = {INGRESS_APPROVAL_VAR: INGRESS_APPROVAL, INGRESS_BIND_VAR: "192.0.2.23",
+                    INGRESS_PORT_VAR: "22"}
+        self.assertEqual(ingress_selection(selected), ("192.0.2.23", "22"))
+        for key in selected:
+            with self.subTest(missing=key), self.assertRaises((Refused, ValueError)):
+                ingress_selection({k: v for k, v in selected.items() if k != key})
+        for key, value in ((INGRESS_APPROVAL_VAR, "yes"), (INGRESS_BIND_VAR, "0.0.0.0"),
+                           (INGRESS_BIND_VAR, "127.0.0.2"), (INGRESS_BIND_VAR, "224.0.0.1"),
+                           (INGRESS_BIND_VAR, "255.255.255.255"), (INGRESS_BIND_VAR, "::"),
+                           (INGRESS_BIND_VAR, "192.0.02.23"), (INGRESS_BIND_VAR, "example.invalid"),
+                           (INGRESS_PORT_VAR, "0"), (INGRESS_PORT_VAR, "65536"),
+                           (INGRESS_PORT_VAR, "022"), (INGRESS_PORT_VAR, "22-23"),
+                           (INGRESS_PORT_VAR, "22/tcp")):
+            with self.subTest(key=key, value=value), self.assertRaises((Refused, ValueError)):
+                ingress_selection(selected | {key: value})
+
+
     def reject(self, mutate):
         value = fixture()
         mutate(value)

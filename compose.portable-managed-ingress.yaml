@@ -1,0 +1,13 @@
+# Opt-in overlay after compose.portable-managed.yaml. No host SSH or firewall changes.
+# Replace (not append) the original published port.
+services:
+  sftp:
+    environment:
+      RCONFIG_PORTABLE_MANAGED_INGRESS_APPROVAL: ${RCONFIG_PORTABLE_MANAGED_INGRESS_APPROVAL:?Explicit network-ingress-v1 required}
+      RCONFIG_SFTP_BIND_IP: ${RCONFIG_SFTP_BIND_IP:?Set the reviewed non-loopback IPv4 bind}
+      RCONFIG_SFTP_PORT: ${RCONFIG_SFTP_PORT:?Set the reviewed TCP port}
+    ports: !override
+      - target: 2222
+        published: ${RCONFIG_SFTP_PORT:?Set the reviewed TCP port}
+        host_ip: ${RCONFIG_SFTP_BIND_IP:?Set the reviewed non-loopback IPv4 bind}
+        protocol: tcp

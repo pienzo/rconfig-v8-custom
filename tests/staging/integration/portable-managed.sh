@@ -23,11 +23,18 @@ umask 077
 base_overlay=()
 managed_overlay=()
 storage_args=()
+sftp_address=127.0.0.1
 if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
     test -d "$RCONFIG_PORTABLE_APP_STORAGE"
     test -d "$RCONFIG_PORTABLE_MANAGED_STORAGE"
     base_overlay=(-f compose.portable-app-storage.yaml -f compose.portable-trusted-tls.yaml)
-    managed_overlay=(-f compose.portable-managed-storage.yaml)
+    # Bind only the existing disposable project's Docker bridge gateway,
+    # never the CI runner's externally routed interface. No new host link.
+    test "$(docker network inspect -f '{{.Driver}} {{index .Labels "com.docker.compose.project"}}' "${project}_ingress")" = "bridge $project"
+    sftp_address="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "${project}_ingress")"
+    export RCONFIG_PORTABLE_MANAGED_INGRESS_APPROVAL=network-ingress-v1
+    export RCONFIG_SFTP_BIND_IP="$sftp_address"
+    managed_overlay=(-f compose.portable-managed-storage.yaml -f compose.portable-managed-ingress.yaml)
     storage_args=(--app-storage "$RCONFIG_PORTABLE_APP_STORAGE" --managed-storage "$RCONFIG_PORTABLE_MANAGED_STORAGE")
 fi
 dc() { docker compose --env-file /dev/null -p "$project" -f compose.portable.yaml "${base_overlay[@]}" "$@"; }
@@ -66,8 +73,8 @@ print(json.dumps({"version":1,"budget":{
     "reserve_bytes":67108864,"reserve_inodes":128}}]}))
 PY
 mc config --format json >"$fixture/compose.json"
-python3 - "$fixture/compose.json" <<'PY'
-import json,sys
+python3 - "$fixture/compose.json" "$sftp_address" <<'PY'
+import json,sys,os
 s=json.load(open(sys.argv[1]))["services"]
 def mounts(name):
     return {x["target"]:x for x in s[name]["volumes"]}
@@ -82,7 +89,10 @@ pub=mounts("horizon")["/run/rconfig-f02/published"]
 assert pub["read_only"] and pub["volume"]["subpath"]=="published"
 q=mounts("sftp")["/var/lib/rconfig-f02/quarantine"]
 assert q["volume"]["subpath"]=="quarantine" and len(mounts("sftp"))==2
-assert s["sftp"]["ports"][0]["host_ip"]=="127.0.0.1"
+ports=s["sftp"]["ports"]
+assert len(ports)==1 and ports[0]["host_ip"]==sys.argv[2] and ports[0]["target"]==2222
+assert str(ports[0]["published"])==os.environ["RCONFIG_SFTP_PORT"] and ports[0]["protocol"]=="tcp"
+assert all(not spec.get("ports") for name,spec in s.items() if name not in ("app","sftp"))
 assert set(s["sftp"]["networks"])=={"ingress"} and set(s["coordinator"]["networks"])=={"backend"}
 assert mounts("coordinator")["/run/rconfig-f02/portable-bindings"]["volume"]["subpath"]=="portable-bindings"
 assert mounts("coordinator")["/run/rconfig-f02/published"]["read_only"]
@@ -116,14 +126,46 @@ echo 'PORTABLE_COMMISSION_REPEAT=PASS'
 mc logs --no-color coordinator | grep -F 'F02_PORTABLE_COORDINATOR_READY=PASS'
 # Verify the SSH host key via the protected volume, never trust-on-first-use.
 mc exec -T sftp cat /run/rconfig-f02/host_ed25519.pub > "$fixture/host.pub"
-printf '[127.0.0.1]:%s %s\n' "$RCONFIG_SFTP_PORT" "$(cat "$fixture/host.pub")" > "$fixture/known_hosts"
+printf '[%s]:%s %s\n' "$sftp_address" "$RCONFIG_SFTP_PORT" "$(cat "$fixture/host.pub")" > "$fixture/known_hosts"
 client() {
     timeout 15 sftp -q -P "$RCONFIG_SFTP_PORT" -o BatchMode=yes -o IdentitiesOnly=yes \
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$fixture/known_hosts" \
-        -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=3 -i "$fixture/sender" \
-        -b - "f02-$device@127.0.0.1"
+        -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=3 -i "${1:-$fixture/sender}" \
+        -b - "f02-$device@$sftp_address"
 }
 printf 'pwd\nbye\n' | client
+if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
+    # Actual Docker mapping, not just normalized Compose. The former
+    # loopback address must not be reachable and an unrelated key is denied.
+    docker inspect -f '{{json .HostConfig.PortBindings}}' "$(mc ps -q sftp)" |
+        python3 -c 'import json,sys; assert json.load(sys.stdin)=={"2222/tcp":[{"HostIp":sys.argv[1],"HostPort":sys.argv[2]}]}' "$sftp_address" "$RCONFIG_SFTP_PORT"
+    python3 - "$RCONFIG_SFTP_PORT" <<'PYPORT'
+import socket, sys
+with socket.socket() as sock:
+    sock.settimeout(3)
+    assert sock.connect_ex(("127.0.0.1", int(sys.argv[1]))) != 0
+PYPORT
+    ssh-keygen -q -t ed25519 -N '' -f "$fixture/foreign"
+    if printf 'pwd\nbye\n' | client "$fixture/foreign"; then exit 1; fi
+    # An independent synthetic client container reaches the published
+    # non-loopback gateway endpoint with strict host-key checking.
+    tar -C "$fixture" -cf - sender known_hosts | timeout 45 docker run --rm -i --pull never \
+        --network "${project}_ingress" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+        --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --entrypoint /bin/sh "$RCONFIG_SFTP_IMAGE" -ec '
+        umask 077
+        tar --no-same-owner -xf - -C /tmp
+        printf "pwd\nbye\n" | timeout 15 sftp -q -P "$2" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/known_hosts -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=3 -i /tmp/sender -b - "f02-$3@$1"
+        ' sh "$sftp_address" "$RCONFIG_SFTP_PORT" "$device"
+    # An already commissioned project cannot silently change its ingress.
+    before_refusal="$(identity)"
+    if (unset RCONFIG_PORTABLE_MANAGED_INGRESS_APPROVAL RCONFIG_SFTP_BIND_IP; commission --plan "$plan" --check); then exit 1; fi
+    if RCONFIG_SFTP_BIND_IP=0.0.0.0 commission --plan "$plan" --check; then exit 1; fi
+    if mc run --rm --no-deps -T -e RCONFIG_SFTP_BIND_IP=0.0.0.0 sftp; then exit 1; fi
+    test "$before_refusal" = "$(identity)"
+    echo 'PORTABLE_MANAGED_NETWORK_INGRESS_AND_REFUSALS=PASS'
+fi
 # No enrollment implicitly activates either rule or publisher.
 mc exec -T coordinator sh -ec 'test -z "$(ls -A /var/lib/rconfig-f02/portable-enabled)"'
 mc run --rm --no-deps -T managed-storage-init enable-device "$device" </dev/null
@@ -372,5 +414,6 @@ if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
     test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_MANAGED_STORAGE")" = "$(notified exec -T coordinator stat -c '%d:%i' /var/lib/rconfig-f02)"
     test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_MANAGED_STORAGE/published")" = "$(notified exec -T horizon stat -c '%d:%i' /run/rconfig-f02/published)"
     test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_MANAGED_STORAGE/quarantine")" = "$(notified exec -T sftp stat -c '%d:%i' /var/lib/rconfig-f02/quarantine)"
+    echo 'PORTABLE_MANAGED_NETWORK_REAL_RECEIPT_RECREATE_AND_PROFILES=PASS'
     echo 'PORTABLE_BIND_ALL_BACKUP_MODES_AND_NOTIFICATIONS=PASS'
 fi
