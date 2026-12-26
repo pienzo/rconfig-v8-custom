@@ -14,7 +14,7 @@ permissions:
 # patches are public-source data in job logs, NOT changes to any branch.
 jobs:
   composer:
-    name: Propose targeted Composer lock updates
+    name: Propose targeted Composer updates including SAML provider
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -40,6 +40,7 @@ jobs:
             nesbot/carbon phpseclib/phpseclib predis/predis robrichards/xmlseclibs \
             symfony/error-handler symfony/http-foundation symfony/http-kernel \
             symfony/mailer symfony/mime symfony/psr-http-message-bridge symfony/routing \
+            socialiteproviders/saml2 socialiteproviders/manager \
             --with-all-dependencies --minimal-changes --no-install --no-interaction || status=$?
           echo "COMPOSER_RESOLUTION_STATUS=$status"
           git diff --exit-code HEAD -- composer.json
@@ -58,8 +59,53 @@ jobs:
           composer --no-plugins --no-scripts audit --locked --no-dev --format=json --abandoned=fail || runtime=$?
           test "$status" = 0 && test "$audit" = 0 && test "$runtime" = 0
 
+  composer-partial:
+    name: Propose other security updates without changing the blocked SAML chain
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 448277c788db02a8c4f5d517aacd146f470a79c2
+          persist-credentials: false
+      - uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc
+        with:
+          php-version: '8.4'
+          extensions: ftp, gd, ldap, sockets, pdo_mysql
+          coverage: none
+      - name: Resolve only advisory-affected packages
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 448277c788db02a8c4f5d517aacd146f470a79c2
+          test -z "$(git status --porcelain)"
+          composer --no-plugins --no-scripts --version
+          sha256sum composer.json composer.lock
+          status=0
+          composer --no-plugins --no-scripts update \
+            guzzlehttp/guzzle laravel/framework league/commonmark \
+            nesbot/carbon phpseclib/phpseclib predis/predis \
+            symfony/error-handler symfony/http-foundation symfony/http-kernel \
+            symfony/mailer symfony/mime symfony/psr-http-message-bridge symfony/routing \
+            --with-all-dependencies --minimal-changes --no-install --no-interaction || status=$?
+          echo "COMPOSER_PARTIAL_RESOLUTION_STATUS=$status"
+          git diff --exit-code HEAD -- composer.json
+          test ! -d vendor
+          git diff --check HEAD -- composer.lock
+          git diff --stat HEAD -- composer.lock
+          sha256sum composer.json composer.lock
+          git diff --binary HEAD -- composer.lock > "$RUNNER_TEMP/proposed-composer.patch"
+          sha256sum "$RUNNER_TEMP/proposed-composer.patch"
+          echo "COMPOSER_PARTIAL_PATCH_BEGIN"
+          gzip -n -c "$RUNNER_TEMP/proposed-composer.patch" | base64 -w 76
+          echo "COMPOSER_PARTIAL_PATCH_END"
+          audit=0
+          composer --no-plugins --no-scripts audit --locked --format=json --abandoned=fail || audit=$?
+          runtime=0
+          composer --no-plugins --no-scripts audit --locked --no-dev --format=json --abandoned=fail || runtime=$?
+          test "$status" = 0 && test "$audit" = 0 && test "$runtime" = 0
+
   npm:
-    name: Propose npm compatible updates and explicit Monaco fix
+    name: Propose targeted frontend remediation without incompatible editor upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -70,55 +116,46 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: '22'
-      - name: Resolve compatible lock changes without force
+      - name: Review unused CLI references and compatible security alternatives
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 448277c788db02a8c4f5d517aacd146f470a79c2
           test -z "$(git status --porcelain)"
-          node --version
           npm --version
           sha256sum package.json package-lock.json
-          # Inventory the development CLI and editor references before changing anything.
-          git grep -n -E 'shadcn-vue|monaco-editor' -- package.json resources/js vite.prod.config.js vite.dev.config.js .github/workflows ':!**/package-lock.json' | cut -c1-240 || true
+          git grep -n -I -E 'shadcn-vue|vue-metamorph|postcss-styl' -- . ':!package-lock.json' ':!public/build' ':!pnpm-lock.yaml' | cut -c1-240 || true
+          npm view dompurify@3.4.19 version --registry=https://registry.npmjs.org
+          npm view @vue/test-utils@2.4.6 version dependencies --json --registry=https://registry.npmjs.org
+          # The CLI is for generating checked-in components, not runtime.
+          # The earlier audit found its transitive graph has no compatible fix.
+          # Proposal only: retain checked-in UI and pin test-utils below the
+          # affected range. Keep Monaco's existing range and narrowly override
+          # its vulnerable exact DOMPurify patch; frontend validation required.
+          npm pkg delete devDependencies.shadcn-vue
+          npm pkg set 'devDependencies.@vue/test-utils=2.4.6' 'overrides.monaco-editor.dompurify=3.4.19'
+          npm install --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
           status=0
           npm audit fix --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || status=$?
-          echo "NPM_COMPATIBLE_RESOLUTION_STATUS=$status"
-          git diff --exit-code HEAD -- package.json
-          test ! -d node_modules
-          git diff --check HEAD -- package-lock.json
-          git diff --binary HEAD -- package-lock.json > "$RUNNER_TEMP/proposed-npm-compatible.patch"
-          sha256sum "$RUNNER_TEMP/proposed-npm-compatible.patch"
-          echo "NPM_COMPATIBLE_PATCH_BEGIN"
-          gzip -n -c "$RUNNER_TEMP/proposed-npm-compatible.patch" | base64 -w 76
-          echo "NPM_COMPATIBLE_PATCH_END"
-          # The advisory explicitly recommends 0.58.0; this is a separate
-          # proposed pre-1.0 minor range change subject to frontend review.
-          install=0
-          npm install --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org 'monaco-editor@^0.58.0' || install=$?
-          echo "MONACO_RESOLUTION_STATUS=$install"
-          test "$install" = 0
+          echo "NPM_TARGETED_RESOLUTION_STATUS=$status"
           python3 - <<'PY'
           import json, subprocess
           from pathlib import Path
           before = json.loads(subprocess.check_output(["git", "show", "HEAD:package.json"]))
           after = json.loads(Path("package.json").read_text())
-          assert before["dependencies"]["monaco-editor"] == "^0.57.0"
-          assert after["dependencies"]["monaco-editor"] == "^0.58.0"
-          before["dependencies"]["monaco-editor"] = "^0.58.0"
+          del before["devDependencies"]["shadcn-vue"]
+          before["devDependencies"]["@vue/test-utils"] = "2.4.6"
+          before["overrides"]["monaco-editor"] = {"dompurify": "3.4.19"}
           assert before == after, "Unexpected manifest change"
           PY
-          status=0
-          npm audit fix --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || status=$?
-          echo "NPM_FINAL_RESOLUTION_STATUS=$status"
           test ! -d node_modules
           git diff --check HEAD -- package.json package-lock.json
           git diff --stat HEAD -- package.json package-lock.json
           sha256sum package.json package-lock.json
-          git diff --binary HEAD -- package.json package-lock.json > "$RUNNER_TEMP/proposed-npm.patch"
-          sha256sum "$RUNNER_TEMP/proposed-npm.patch"
-          echo "NPM_PATCH_BEGIN"
-          gzip -n -c "$RUNNER_TEMP/proposed-npm.patch" | base64 -w 76
-          echo "NPM_PATCH_END"
+          git diff --binary HEAD -- package.json package-lock.json > "$RUNNER_TEMP/proposed-npm-targeted.patch"
+          sha256sum "$RUNNER_TEMP/proposed-npm-targeted.patch"
+          echo "NPM_TARGETED_PATCH_BEGIN"
+          gzip -n -c "$RUNNER_TEMP/proposed-npm-targeted.patch" | base64 -w 76
+          echo "NPM_TARGETED_PATCH_END"
           audit=0
           npm audit --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || audit=$?
           runtime=0
