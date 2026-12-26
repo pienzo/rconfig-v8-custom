@@ -2,11 +2,17 @@
 
 **Cross-chat handoff and full roadmap:** [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) (verified history, all phases, blockers, next steps). See [issue #23](https://github.com/pienzo/rconfig-v8-custom/issues/23) for documentation tracking.
 
-**Checkpoint:** 2026-12-25  
+**Checkpoint:** 2026-12-26
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #453 merged after 6/6 workflows and 12/12 jobs PASS, including real Managed non-loopback ingress/refusals and receipt with all portable profiles. Issue #454 proposes explicit offline trusted certificate renewal. Release gate #424 remains open for hosted renewal acceptance, unified onboarding, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
+**Current gate:** PR #455 merged after 5/5 workflows and 11/11 jobs PASS, including actual offline certificate renewal, exact filesystem ownership and interrupted transaction recovery. Issue #456 proposes one authenticated wizard-plan handoff and a single operator check/apply for all backup and notification modes. Release gate #424 remains open for hosted unified onboarding acceptance, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
 
+
+
+## 2026-12-26 — Trusted HTTPS renewal accepted; unified first-run handoff candidate (#456)
+
+- PR #455 exact head `e6b100b3cbd57ea6d5e75335da70df4c460d6801`: **5/5 workflows, 11/11 jobs PASS** ([production bootstrap #51861490356](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51861490356), [CI #51861490377](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51861490377)). Job 160337285390: all 5 TLS tests including exact root-owned journal and crash-resume. Runtime job 160337507571: `PORTABLE_TRUSTED_TLS_RENEWAL=PASS`, `PORTABLE_BIND_STORAGE_DATA_PRESERVED=PASS`, `PORTABLE_TRUSTED_TLS_ALL_PROFILES=PASS`. PHP 2451 passed / 12 skipped (11929 assertions), supplemental 5/19; frontend 70 files PASS. Squash merge `23c1ad9233df4d479655f8d695cb721342b66728`, all five changed blobs verified; tree `f32c4e8a9fc21fdcb592f050eb1e3df6a98fba6e`.
+- Issue #456: one plan from the authenticated wizard, conditional operator check/apply command and one explicit approval; existing Compose/identity, enrollment, source and notification checks before mutation, actual backup then notification stages, exact notified-profile retry without downgrade. No Docker authority in the web app, provider secrets in plans, automatic rule/device activation, retention or host setup. Added 11 orchestration/refusal tests; local 76/86 passed (10 root ownership cases skipped), shell/Python syntax PASS. Hosted CI must prove actual combined Presence+notification transition from Native+Managed, repeat with unchanged foundation IDs and preserved history, changed profile/enrollment refusal, and existing full provider-worker suite. Frontend and Docker hosted tests pending; no customer deployment.
 
 ## 2026-12-25 — Managed network ingress accepted; trusted TLS renewal candidate (#454)
 

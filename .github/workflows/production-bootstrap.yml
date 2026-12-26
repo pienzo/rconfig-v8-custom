@@ -64,6 +64,7 @@ jobs:
           python3 -B -m unittest discover -s docker/production -p test_portable_commission.py -v
           PYTHONPATH=tools/f02 python3 -B -m unittest discover -s tools/f02/portable -p test_provision.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_notify.py -v
+          python3 -B -m unittest discover -s docker/production -p test_portable_setup.py -v
           sudo python3 -B -m unittest discover -s docker/production -p test_portable_notification_init.py -v
           python3 -B -m unittest discover -s docker/production -p test_portable_storage.py -v
       - name: Validate actual portable Compose hash CLI before image build

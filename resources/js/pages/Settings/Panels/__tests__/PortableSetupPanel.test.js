@@ -53,6 +53,15 @@ test("reads resources, selects multiple modes and reviews an unapplied plan", as
     expect(wrapper.text()).toContain("Piano non applicato");
     expect(wrapper.text()).toContain("Compatto");
     expect(button(wrapper, "Scarica piano JSON").exists()).toBe(true);
+    const commands = wrapper.findAll("pre").map((item) => item.text());
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).toContain("portable_setup.py --project PROGETTO --plan rconfig-commissioning-plan.json");
+    expect(commands[0]).toContain("--enrollment /percorso/enrollment.json");
+    expect(commands[0]).toContain("--profile /percorso/provider.json");
+    expect(commands[0]).not.toContain("--presence-source");
+    expect(commands[0]).toContain("--check");
+    expect(commands[1]).toContain("--apply --approval portable-setup-v1");
+    expect(wrapper.text()).toContain("Nessuna formattazione");
     await button(wrapper, "Modifica").trigger("click");
     expect(wrapper.find("form").exists()).toBe(true);
     expect(axios.post).toHaveBeenCalledTimes(1);
@@ -79,5 +88,28 @@ test("unknown measurements remain unknown and invalid input cannot show an appli
     expect(wrapper.get('[role="alert"]').text()).toContain("Controlla");
     expect(wrapper.find("form").exists()).toBe(true);
     expect(wrapper.text()).not.toContain("Scarica piano JSON");
+    wrapper.unmount();
+});
+
+test("native-only plan has a minimal operator command without private inputs", async () => {
+    axios.post.mockImplementation(async (_url, workload) => ({
+        data: {
+            version: 1, applied: false, plan_only: true, workload: { ...workload },
+            recommendation: {
+                resource_tier: "compact", native_workers_per_supervisor_hint: 2,
+                estimated_payload_mib: 225, suggested_backup_space_mib: 5570,
+                application_storage_comparison: "above_estimate",
+            },
+        },
+    }));
+    const wrapper = mount(PortableSetupPanel);
+    await flushPromises();
+    await button(wrapper, "Avanti").trigger("click");
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+    const commands = wrapper.findAll("pre").map((item) => item.text());
+    expect(commands[0]).toBe("python3 -B docker/production/portable_setup.py --project PROGETTO --plan rconfig-commissioning-plan.json --check");
+    expect(commands[1]).not.toMatch(/--profile|--enrollment|--presence-source/);
+    expect(axios.post).toHaveBeenCalledTimes(1);
     wrapper.unmount();
 });

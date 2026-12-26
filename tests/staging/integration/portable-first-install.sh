@@ -278,7 +278,7 @@ test "$db_before" = "$(dbfingerprint)"
 echo "PORTABLE_SETUP_GUIDED_PLAN=PASS"
 # Native-only on the initial stack: no enrollment, no SFTP image requirement.
 native_commission() {
-    env -u RCONFIG_SFTP_IMAGE python3 -B docker/production/portable_commission.py \
+    env -u RCONFIG_SFTP_IMAGE python3 -B docker/production/portable_setup.py \
         --project "$project" --plan "$fixture/native-plan.json" "${app_args[@]}" "$@"
 }
 identity() {
@@ -290,12 +290,12 @@ original="$(identity)"
 if [ "$storage_mode" = bind ]; then
     # Fresh startup must have mounted the actual directory, not an ordinary volume.
     test "$(stat -c '%d:%i' "$RCONFIG_PORTABLE_APP_STORAGE")" = "$(dc exec -T horizon stat -c '%d:%i' /var/www/html/rconfig/storage)"
-    if python3 -B docker/production/portable_commission.py --project "$project" --plan "$fixture/native-plan.json" --check; then exit 1; fi
+    if python3 -B docker/production/portable_setup.py --project "$project" --plan "$fixture/native-plan.json" --check; then exit 1; fi
 fi
-native_commission --check | grep -Fx 'PORTABLE_COMMISSION_CHECK=PASS'
+native_commission --check | grep -Fx 'PORTABLE_SETUP_CHECK=PASS (no changes)'
 if native_commission --apply --approval managed-loopback-v1; then exit 1; fi
 test "$original" = "$(identity)"
-native_commission --apply --approval native-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+native_commission --apply --approval portable-setup-v1 | grep -Fx 'PORTABLE_SETUP_APPLY=PASS (rules and device approvals unchanged)'
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' "${project}_device_egress")" = "false 1"
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' "${project}_backend")" = "true 5"
 test -z "$(docker port "$(nc ps -q horizon)")"
@@ -303,7 +303,7 @@ test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project" --
 test "$before" = "$(fingerprints)"
 test "$db_before" = "$(dbfingerprint)"
 native_identity="$(identity)"
-native_commission --apply --approval native-loopback-v1 | grep -Fx 'PORTABLE_COMMISSION_APPLY=PASS (rules and device approvals unchanged)'
+native_commission --apply --approval portable-setup-v1 | grep -Fx 'PORTABLE_SETUP_APPLY=PASS (rules and device approvals unchanged)'
 test "$native_identity" = "$(identity)"
 echo 'PORTABLE_NATIVE_ONLY_COMMISSION_REPEAT=PASS'
 # Disposable test recreation (not a commissioning downgrade). Retain volumes.

@@ -1,6 +1,6 @@
 <script setup>
 import axios from "axios";
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 
 const snapshot = ref(null);
 const plan = ref(null);
@@ -67,6 +67,15 @@ async function calculate() {
         busy.value = false;
     }
 }
+const operatorCommand = computed(() => {
+    if (!plan.value) return "";
+    const selected = plan.value.workload;
+    const args = ["python3 -B docker/production/portable_setup.py", "--project PROGETTO", "--plan rconfig-commissioning-plan.json"];
+    if (selected.backup_modes.includes("managed_sftp")) args.push("--enrollment /percorso/enrollment.json");
+    if (selected.backup_modes.includes("local_presence")) args.push("--presence-source /percorso/backup");
+    if (selected.notification_channels.length) args.push("--profile /percorso/provider.json");
+    return args.join(" ");
+});
 function download() {
     if (!plan.value || plan.value.plan_only !== true || plan.value.applied !== false) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(plan.value, null, 2) + "\n"], { type: "application/json" }));
@@ -177,7 +186,26 @@ onMounted(load);
             <p class="text-sm">Storage: {{ plan.workload.storage === 'named_volume' ? 'Volume Docker' : 'Directory esistente' }}. Verifica separatamente il filesystem effettivamente scelto prima di attivare i backup. La stima include doppio payload e 5 GiB di margine, non il dimensionamento completo del database.</p>
             <p class="text-sm">Modalità: {{ plan.workload.backup_modes.map(mode => modes.find(item => item.value === mode)?.label).join(', ') }}.</p>
             <p class="text-sm">Notifiche: {{ plan.workload.notification_channels.join(', ') || 'nessuna' }}.</p>
-            <p class="rounded border p-3 text-sm text-muted-foreground">Piano non applicato. TLS, percorsi effettivi, chiavi SFTP, credenziali e autorizzazioni delle notifiche richiedono la successiva configurazione. Non viene impostata alcuna cancellazione automatica.</p>
+            <p class="rounded border p-3 text-sm text-muted-foreground">Piano non applicato. Nessuna regola viene attivata, nessun invio o cancellazione automatica viene impostato.</p>
+            <div class="space-y-3 rounded border p-4 text-sm">
+                <h4 class="font-semibold">Applica il piano sul server Docker</h4>
+                <p>Scarica il JSON e usa il progetto Compose e le immagini già selezionati durante l'installazione. Sostituisci i segnaposto con i percorsi effettivi.</p>
+                <ul v-if="plan.workload.backup_modes.includes('managed_sftp') || plan.workload.backup_modes.includes('local_presence') || plan.workload.notification_channels.length || plan.workload.storage === 'existing_directory'" class="list-disc space-y-1 pl-5">
+                    <li v-if="plan.workload.backup_modes.includes('managed_sftp')">Managed SFTP: prepara le regole sospese e il file di enrollment con sole chiavi pubbliche.</li>
+                    <li v-if="plan.workload.backup_modes.includes('local_presence')">Local Presence: indica una directory esistente approvata, montata in sola lettura.</li>
+                    <li v-if="plan.workload.notification_channels.length">Notifiche: configura il profilo provider privato (0600) sul server, non nel browser. Servono le autorizzazioni dei canali selezionati.</li>
+                    <li v-if="plan.workload.storage === 'existing_directory'">Storage scrivibile: aggiungi <code>--app-storage</code> e/o <code>--managed-storage</code> con le directory effettivamente selezionate, se previste dal piano. Nessuna formattazione.</li>
+                </ul>
+                <div>
+                    <p class="mb-1 font-medium">1. Verifica senza modifiche</p>
+                    <pre class="whitespace-pre-wrap break-all rounded bg-muted p-3"><code>{{ operatorCommand }} --check</code></pre>
+                </div>
+                <div>
+                    <p class="mb-1 font-medium">2. Solo dopo esito positivo, applica</p>
+                    <pre class="whitespace-pre-wrap break-all rounded bg-muted p-3"><code>{{ operatorCommand }} --apply --approval portable-setup-v1</code></pre>
+                </div>
+                <p class="text-muted-foreground">Il comando verifica e configura le modalità selezionate, poi le notifiche. Le regole dei dispositivi restano sospese. Dopo l'applicazione torna al pannello Risorse e rileva di nuovo lo stato.</p>
+            </div>
             <div class="flex flex-wrap gap-2">
                 <button class="rounded border px-3 py-2" type="button" @click="step = 2; plan = null">Modifica</button>
                 <button class="rounded bg-blue-700 px-3 py-2 text-white" type="button" @click="download">Scarica piano JSON</button>
