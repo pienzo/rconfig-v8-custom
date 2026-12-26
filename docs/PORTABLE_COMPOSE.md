@@ -989,9 +989,22 @@ permissions. No input is needed for native-only backups. A new customer
 installation can use ordinary Docker named volumes without a dedicated disk,
 mkfs, host accounts, sshd or systemd.
 
-The wizard now shows a conditional command for its exact selections. Run it
-from the reviewed release directory on the Docker host with Python 3 and the
-existing Docker Compose CLI. For a native-only plan:
+The wizard shows two conditional commands for its exact selections, with
+copy buttons. Each includes the identical reviewed nonsecret JSON plan as an
+inline `--plan-b64=...` argument, so downloading or transferring a plan file
+is no longer required. Copy the check command, replace the project and any
+applicable local path placeholders, and run it from the reviewed release
+directory on the Docker host with Python 3 and the existing Docker Compose
+CLI. Only after a successful check, copy the apply command and use the same
+project, paths and reviewed environment. Base64 is transport encoding, not
+encryption or authorization: keep credentials, provider profiles, sender
+private keys and real backup contents out of the plan and shell commands.
+The operator CLI validates the decoded plan with the same strict schema
+and bounded input size as a file, before any Docker action.
+
+The JSON download is still available for review or offline file-based
+workflows. The original `--plan` file option remains supported and is
+mutually exclusive with `--plan-b64`. For a native-only downloaded plan:
 
 ```sh
 python3 -B docker/production/portable_setup.py --project PROJECT \

@@ -9,6 +9,12 @@
 
 
 
+## 2026-12-26 — RC3 acceptance recorded; remove manual plan transfer (#461)
+
+- PR #460 documentation-only merged at `fac18e3a452ed7c810bc9f3b3817c96bc66f97df` after [CI 6/6 PASS](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51975917024); frozen candidate runtime unchanged.
+- Issue #461: the two wizard commands embed the identical nonsecret plan as a bounded canonical Base64 argument, with clipboard buttons and manual-copy fallback. JSON download and `--plan` retained; `--plan-b64` is mutually exclusive and uses the same validated schema and explicit apply approval. No new endpoint, Docker authority, secret input, runtime service or storage requirement. Local provider/enrollment/source preparation and explicit rule activation remain separate.
+- Local candidate validation: 14/14 focused setup tests PASS; portable Python discovery 79 passed / 10 skipped (89 total), all exact-base Python support files checked; shell and JavaScript syntax PASS, Node isolated wizard encoding/copy round trip PASS. Actual Vue/Vitest and hosted Compose runtime (initial inline check/apply, legacy file repeat, named and bind profiles) remain pending CI. No production changes. Next: verify CI, then review source/license and pinned dependencies and authorized provider acceptance for release gate #424.
+
 ## 2026-12-26 — Independent portable RC3 acceptance and full recovery (#424)
 
 - PR #459 final corrected head `3e96476e08e07b1d987e963e7826a487f73d5272`: **6/6 workflows, 12/12 jobs PASS**. [Runtime job 160590271980](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51940617661/job/160590271980) proved the exact five-image offline package, both named and bind profiles, alias identity/refusal, real Managed receipt and recreation, unified onboarding, trusted TLS and `PORTABLE_OFFLINE_BUNDLE_BOTH_PROFILES=PASS`. All 14 bundle tests PASS; PHP 2451 passed / 12 skipped plus 5 supplemental; frontend 70 files. Merged `becffae55979752b1c199dad9e9b748ffc56c4c6` / tree `37c4e575ae0963ab74551aaab87ed1ad93a841e2`. This is the frozen candidate tested on the independent VM, not a new release tag.

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -22,7 +23,7 @@ class InputTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.args = argparse.Namespace(plan=self.root / "plan.json", enrollment=None,
                                        profile=None, presence_source=None, app_storage=None,
-                                       managed_storage=None)
+                                       managed_storage=None, plan_b64=None)
 
     def write_plan(self, modes, channels, storage="named_volume"):
         doc = plan()
@@ -72,6 +73,45 @@ class InputTests(unittest.TestCase):
             with patch("sys.argv", args + extra), patch.object(ps, "selected_inputs") as read:
                 self.assertEqual(ps.main(), 1)
                 read.assert_not_called()
+
+    def test_inline_plan_matches_file_for_check_and_apply(self):
+        self.write_plan(["native"], [])
+        expected = ps.selected_inputs(self.args)
+        encoded = base64.b64encode(self.args.plan.read_bytes()).decode("ascii")
+        self.args.plan = None
+        self.args.plan_b64 = encoded
+        self.assertEqual(ps.selected_inputs(self.args), expected)
+        for action in (["--check"], ["--apply", "--approval", ps.APPROVAL]):
+            with self.subTest(action=action), patch("sys.argv", [
+                "setup", "--project", "test", "--plan-b64=" + encoded, *action,
+            ]), patch.object(pc, "environment", return_value={}), \
+                    patch.object(pc, "Stack") as stack, patch.object(ps, "commission") as commission:
+                self.assertEqual(ps.main(), 0)
+                commission.assert_called_once_with(stack.return_value, None, ["native"], [],
+                    {"devices": []}, None, None, "--apply" in action)
+
+    def test_inline_plan_refuses_malformed_oversized_or_invalid_schema_before_docker(self):
+        self.write_plan(["native"], [])
+        encoded = base64.b64encode(self.args.plan.read_bytes()).decode("ascii")
+        for value in ("", "!!!!", encoded + "\n", "YR==", "YQ====",
+                      "A" * (ps.ENCODED_PLAN_LIMIT + 1),
+                      base64.b64encode(b" " * (pc.PLAN_LIMIT + 1)).decode("ascii"),
+                      base64.b64encode(b'{"version":1,"version":1}').decode("ascii"),
+                      base64.b64encode(b'{"secret":"not allowed"}').decode("ascii")):
+            with self.subTest(length=len(value)), patch("sys.argv", [
+                "setup", "--project", "test", "--plan-b64=" + value, "--apply", "--approval", ps.APPROVAL,
+            ]), patch.object(pc, "environment") as env, patch.object(pc, "Stack") as stack:
+                self.assertEqual(ps.main(), 1)
+                env.assert_not_called()
+                stack.assert_not_called()
+
+    def test_inline_and_file_are_mutually_exclusive(self):
+        with patch("sys.argv", ["setup", "--project", "test", "--plan", "file.json",
+                               "--plan-b64=YQ=="]), patch.object(pc, "Stack") as stack:
+            with self.assertRaises(SystemExit) as result:
+                ps.main()
+            self.assertEqual(result.exception.code, 2)
+            stack.assert_not_called()
 
 
 class SequenceTests(unittest.TestCase):

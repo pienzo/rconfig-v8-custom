@@ -396,15 +396,20 @@ for path in sys.argv[1:]:
         json.dump({"version": 1, "settings": settings}, stream)
     settings["rconfig-backup-email"]["host"] = "127.0.0.2"
 PY
-notify_cli() {
-    python3 -B docker/production/portable_setup.py --project "$project" --plan "$email_plan" "${storage_args[@]}" --profile "$fixture/notify.json" --presence-source "$presence_source" --enrollment "$fixture/enrollment.json" "$@"
+inline_plan="$(python3 -B -c 'import base64,json,sys; print(base64.b64encode(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")).encode()).decode())' "$email_plan")"
+notify_run() {
+    python3 -B docker/production/portable_setup.py --project "$project" "${storage_args[@]}" --profile "$fixture/notify.json" --presence-source "$presence_source" --enrollment "$fixture/enrollment.json" "$@"
 }
+notify_cli() { notify_run --plan "$email_plan" "$@"; }
+notify_inline() { notify_run --plan-b64="$inline_plan" "$@"; }
 initial_notify="$(identity)"
-if notify_cli --apply; then exit 1; fi
+if notify_inline --apply; then exit 1; fi
 if notify_cli --plan "$unsupported_plan" --apply --approval portable-setup-v1; then exit 1; fi
-notify_cli --check | grep -Fx 'PORTABLE_SETUP_CHECK=PASS (no changes)'
+if notify_inline --plan-b64='!!!!' --check; then exit 1; fi
+if notify_inline --plan "$email_plan" --check; then exit 1; fi
+notify_inline --check | grep -Fx 'PORTABLE_SETUP_CHECK=PASS (no changes)'
 test "$initial_notify" = "$(identity)"
-notify_cli --apply --approval portable-setup-v1 | grep -Fx 'PORTABLE_SETUP_APPLY=PASS (rules and device approvals unchanged)'
+notify_inline --apply --approval portable-setup-v1 | grep -Fx 'PORTABLE_SETUP_APPLY=PASS (rules and device approvals unchanged)'
 test "$foundation_ids" = "$(for role in init bootstrap db redis sftp coordinator; do notified ps -aq "$role"; done)"
 test "$history" = "$(receipt_ledger notified)"
 active_notify="$(identity)"
@@ -421,6 +426,7 @@ with open(sys.argv[2], "x") as stream:
 PYENROLL
 if notify_cli --enrollment "$fixture/changed-enrollment.json" --check; then exit 1; fi
 test "$active_notify" = "$(identity)"
+echo 'PORTABLE_INLINE_PLAN_AND_FILE_REPEAT=PASS'
 echo 'PORTABLE_UNIFIED_ONBOARDING_AND_REPEAT=PASS'
 # Use the existing real scheduled notification test with the same fixture
 # (two historical observations and three suspended Presence rules).

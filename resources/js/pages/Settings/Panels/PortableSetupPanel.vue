@@ -6,6 +6,7 @@ const snapshot = ref(null);
 const plan = ref(null);
 const busy = ref(false);
 const error = ref("");
+const copyStatus = ref("");
 const step = ref(1);
 const workload = ref({
     devices: 10,
@@ -42,6 +43,7 @@ function cpu(value) {
 async function load() {
     busy.value = true;
     error.value = "";
+    copyStatus.value = "";
     snapshot.value = null;
     plan.value = null;
     try {
@@ -56,6 +58,7 @@ async function load() {
 async function calculate() {
     busy.value = true;
     error.value = "";
+    copyStatus.value = "";
     plan.value = null;
     try {
         const response = await axios.post("/api/settings/portable-setup/plan", workload.value);
@@ -68,14 +71,30 @@ async function calculate() {
     }
 }
 const operatorCommand = computed(() => {
-    if (!plan.value) return "";
+    if (!plan.value || plan.value.version !== 1 || plan.value.plan_only !== true || plan.value.applied !== false) return "";
+    const bytes = new TextEncoder().encode(JSON.stringify(plan.value));
+    if (bytes.length > 65536) return "";
+    // The plan contains only nonsecret observations and selections. Encoding
+    // gives a single shell-safe argument, not a credential or approval token.
+    const encoded = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
     const selected = plan.value.workload;
-    const args = ["python3 -B docker/production/portable_setup.py", "--project PROGETTO", "--plan rconfig-commissioning-plan.json"];
+    const args = ["python3 -B docker/production/portable_setup.py", "--project PROGETTO", "--plan-b64=" + encoded];
     if (selected.backup_modes.includes("managed_sftp")) args.push("--enrollment /percorso/enrollment.json");
     if (selected.backup_modes.includes("local_presence")) args.push("--presence-source /percorso/backup");
     if (selected.notification_channels.length) args.push("--profile /percorso/provider.json");
     return args.join(" ");
 });
+const checkCommand = computed(() => operatorCommand.value ? operatorCommand.value + " --check" : "");
+const applyCommand = computed(() => operatorCommand.value ? operatorCommand.value + " --apply --approval portable-setup-v1" : "");
+async function copyCommand(command) {
+    if (!command) return;
+    try {
+        await navigator.clipboard.writeText(command);
+        copyStatus.value = "Comando copiato. Sostituisci i segnaposto prima di eseguirlo.";
+    } catch {
+        copyStatus.value = "Copia automatica non disponibile. Seleziona e copia il comando manualmente.";
+    }
+}
 function download() {
     if (!plan.value || plan.value.plan_only !== true || plan.value.applied !== false) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(plan.value, null, 2) + "\n"], { type: "application/json" }));
@@ -187,9 +206,9 @@ onMounted(load);
             <p class="text-sm">Modalità: {{ plan.workload.backup_modes.map(mode => modes.find(item => item.value === mode)?.label).join(', ') }}.</p>
             <p class="text-sm">Notifiche: {{ plan.workload.notification_channels.join(', ') || 'nessuna' }}.</p>
             <p class="rounded border p-3 text-sm text-muted-foreground">Piano non applicato. Nessuna regola viene attivata, nessun invio o cancellazione automatica viene impostato.</p>
-            <div class="space-y-3 rounded border p-4 text-sm">
+            <div v-if="operatorCommand" class="space-y-3 rounded border p-4 text-sm">
                 <h4 class="font-semibold">Applica il piano sul server Docker</h4>
-                <p>Scarica il JSON e usa il progetto Compose e le immagini già selezionati durante l'installazione. Sostituisci i segnaposto con i percorsi effettivi.</p>
+                <p>Il piano non segreto è già incorporato nei due comandi: non occorre trasferire il JSON. Eseguili dalla directory della release sul server Docker con il progetto Compose e le immagini già selezionati. Sostituisci i segnaposto con i percorsi effettivi.</p>
                 <ul v-if="plan.workload.backup_modes.includes('managed_sftp') || plan.workload.backup_modes.includes('local_presence') || plan.workload.notification_channels.length || plan.workload.storage === 'existing_directory'" class="list-disc space-y-1 pl-5">
                     <li v-if="plan.workload.backup_modes.includes('managed_sftp')">Managed SFTP: prepara le regole sospese e il file di enrollment con sole chiavi pubbliche.</li>
                     <li v-if="plan.workload.backup_modes.includes('local_presence')">Local Presence: indica una directory esistente approvata, montata in sola lettura.</li>
@@ -198,16 +217,20 @@ onMounted(load);
                 </ul>
                 <div>
                     <p class="mb-1 font-medium">1. Verifica senza modifiche</p>
-                    <pre class="whitespace-pre-wrap break-all rounded bg-muted p-3"><code>{{ operatorCommand }} --check</code></pre>
+                    <button class="mb-2 rounded border px-3 py-1" type="button" @click="copyCommand(checkCommand)">Copia verifica</button>
+                    <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-3"><code>{{ checkCommand }}</code></pre>
                 </div>
                 <div>
                     <p class="mb-1 font-medium">2. Solo dopo esito positivo, applica</p>
-                    <pre class="whitespace-pre-wrap break-all rounded bg-muted p-3"><code>{{ operatorCommand }} --apply --approval portable-setup-v1</code></pre>
+                    <button class="mb-2 rounded border px-3 py-1" type="button" @click="copyCommand(applyCommand)">Copia applicazione</button>
+                    <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-3"><code>{{ applyCommand }}</code></pre>
                 </div>
+                <p v-if="copyStatus" role="status">{{ copyStatus }}</p>
                 <p class="text-muted-foreground">Il comando verifica e configura le modalità selezionate, poi le notifiche. Le regole dei dispositivi restano sospese. Dopo l'applicazione torna al pannello Risorse e rileva di nuovo lo stato.</p>
             </div>
+            <p v-else role="alert" class="text-red-700 dark:text-red-400">Piano non incorporabile. Ricalcola il piano oppure usa il JSON scaricato con l'opzione --plan.</p>
             <div class="flex flex-wrap gap-2">
-                <button class="rounded border px-3 py-2" type="button" @click="step = 2; plan = null">Modifica</button>
+                <button class="rounded border px-3 py-2" type="button" @click="step = 2; plan = null; copyStatus = ''">Modifica</button>
                 <button class="rounded bg-blue-700 px-3 py-2 text-white" type="button" @click="download">Scarica piano JSON</button>
             </div>
         </div>
