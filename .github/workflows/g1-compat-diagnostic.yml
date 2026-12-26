@@ -1,111 +1,46 @@
 name: G1 isolated compatibility diagnostics
-
 on:
   push:
-    branches:
-      - diagnostic/g1-compat-463
-    paths:
-      - '.github/workflows/g1-compat-diagnostic.yml'
-
+    branches: [diagnostic/g1-compat-463]
+    paths: ['.github/workflows/g1-compat-diagnostic.yml']
 permissions:
   contents: read
-
-# Disposable resolver only: no force, ignores, project scripts, token writes,
-# branch changes, actual provider traffic or production deployment.
 jobs:
-  npm:
-    name: Resolve remaining frontend build-only dependency chains
+  saml:
+    name: Exact Composer candidate SAML and RSA smoke (synthetic)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          persist-credentials: false
+          path: diagnostics
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
           ref: 448277c788db02a8c4f5d517aacd146f470a79c2
           persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+          path: candidate
+      - uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc
         with:
-          node-version: '22'
-      - name: Propose exact scoped build dependency updates
+          php-version: '8.4'
+          extensions: ftp, gd, ldap, sockets, pdo_mysql
+          coverage: none
+      - name: Verify the exact candidate, install and test synthetic signatures
+        working-directory: candidate
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 448277c788db02a8c4f5d517aacd146f470a79c2
           test -z "$(git status --porcelain)"
-          npm --version
-          git grep -n -I -E 'shadcn-vue|vue-metamorph|postcss-styl|lang="stylus"|\.styl(us)?[a-z]?' -- . ':!package-lock.json' ':!public/build' ':!pnpm-lock.yaml' | cut -c1-220 || true
-          for package in dompurify glob minimatch js-beautify editorconfig stylus @vue/test-utils; do
-            echo "REGISTRY_METADATA=$package"
-            npm view "$package" version engines dependencies --json --registry=https://registry.npmjs.org
-          done
-          test "$(npm view dompurify@3.5.2 version --registry=https://registry.npmjs.org)" = 3.5.2
-          npm pkg delete devDependencies.shadcn-vue
-          # Explicit scoped compatibility candidates, not a blanket forced audit fix.
-          # Actual historical consumers are js-beautify CLI and optional Stylus.
-          npm pkg set 'overrides.monaco-editor.dompurify=3.5.2' \
-            'overrides.js-beautify.glob=15.0.15' 'overrides.js-beautify.editorconfig=4.0.3' \
-            'overrides.stylus.glob=15.0.15'
-          npm install --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
-          # Request removal of unneeded optional Stylus peer using npm, not manual lock editing.
-          npm uninstall stylus --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
-          status=0
-          npm audit fix --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || status=$?
-          echo "FRONTEND_RESOLUTION_STATUS=$status"
-          python3 - <<'PY'
-          from pathlib import Path
-          import json, subprocess
-          before=json.loads(subprocess.check_output(["git","show","HEAD:package.json"]))
-          after=json.loads(Path("package.json").read_text())
-          del before["devDependencies"]["shadcn-vue"]
-          before["overrides"]["monaco-editor"]={"dompurify":"3.5.2"}
-          before["overrides"]["js-beautify"]={"glob":"15.0.15","editorconfig":"4.0.3"}
-          before["overrides"]["stylus"]={"glob":"15.0.15"}
-          assert before==after, "Unexpected manifest change"
-          lock=json.loads(Path("package-lock.json").read_text())
-          for k,v in lock["packages"].items():
-              if k.endswith(("/glob","/minimatch","/editorconfig","/js-beautify","/stylus","/dompurify","/@vue/test-utils","/monaco-editor")):
-                  print(k,v.get("version"),"dev",v.get("dev"),"optional",v.get("optional"))
-          PY
-          test ! -d node_modules
-          git diff --check HEAD -- package.json package-lock.json
-          git diff --stat HEAD -- package.json package-lock.json
-          sha256sum package.json package-lock.json
-          git diff --binary HEAD -- package.json package-lock.json > "$RUNNER_TEMP/frontend.patch"
-          sha256sum "$RUNNER_TEMP/frontend.patch"
-          echo "FRONTEND_PATCH_BEGIN"
-          gzip -n -c "$RUNNER_TEMP/frontend.patch" | base64 -w 76
-          echo "FRONTEND_PATCH_END"
-          audit=0
-          npm audit --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || audit=$?
-          runtime=0
-          npm audit --package-lock-only --ignore-scripts --omit=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || runtime=$?
-          test "$status" = 0 && test "$audit" = 0 && test "$runtime" = 0
-      - name: Test build dependency compatibility on synthetic inputs
-        run: |
-          set -euo pipefail
-          npm ci --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
-          node --input-type=commonjs <<'JS'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const os = require('node:os');
-          const path = require('node:path');
-          const {createRequire} = require('node:module');
-          const base = fs.mkdtempSync(path.join(os.tmpdir(), 'g1-compat-'));
-          (async () => {
-            try {
-              fs.writeFileSync(path.join(base, '.editorconfig'), 'root = true\n[*]\nindent_style = space\nindent_size = 2\n');
-              fs.writeFileSync(path.join(base, 'fixture.js'), 'function foo(){return 1;}');
-              const beautifier = require('js-beautify');
-              assert.match(beautifier.js('function foo(){return 1;}'), /return 1;/);
-              const req = createRequire(require.resolve('js-beautify'));
-              const glob = req('glob');
-              assert.deepEqual(glob.globSync('*.js', {cwd:base}), ['fixture.js']);
-              const settings = await req('editorconfig').parse(path.join(base,'fixture.js'));
-              assert.equal(settings.indent_size, 2);
-              const stylus = require('stylus');
-              const stylusReq = createRequire(require.resolve('stylus'));
-              assert.deepEqual(stylusReq('glob').globSync('*.js', {cwd:base}), ['fixture.js']);
-              assert.match(stylus.render('body\n  color red\n'), /color:\s*#f00|color:\s*red/);
-              console.log('G1_FRONTEND_SCOPED_COMPATIBILITY=PASS');
-            } finally { fs.rmSync(base,{recursive:true,force:true}); }
-          })().catch(error=>{console.error(error);process.exitCode=1;});
-          JS
-          git diff --exit-code HEAD -- composer.json composer.lock
+          base64 -d ../diagnostics/.github/diagnostics/g1-composer-patch.b64 | gzip -d > "$RUNNER_TEMP/compat.patch"
+          echo "59d2179d7129765e9987aeda02909e9e721e325983e68f25aa910fd02bd10fce  $RUNNER_TEMP/compat.patch" | sha256sum -c
+          git apply --check "$RUNNER_TEMP/compat.patch"
+          git apply "$RUNNER_TEMP/compat.patch"
+          cat <<'CHECKSUM' | sha256sum -c
+          9615e5472f8842a85a23fcfee6d26a589309dfaa6d789f0dc63f3a0a8cc45bde  composer.json
+          d1ec1edaf94644c3cdbf28dec556372e41a658f0ab42601df2c651504855447e  composer.lock
+          CHECKSUM
+          composer --no-plugins --no-scripts audit --locked --format=json --abandoned=fail
+          composer --no-plugins --no-scripts audit --locked --no-dev --format=json --abandoned=fail
+          composer --no-plugins --no-scripts install --no-interaction --prefer-dist --no-dev
+          php -l ../diagnostics/.github/diagnostics/g1-saml-smoke.php
+          php ../diagnostics/.github/diagnostics/g1-saml-smoke.php
