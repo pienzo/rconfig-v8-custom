@@ -9,6 +9,12 @@
 
 
 
+## 2026-12-26 — Core 8.3.10 security integration candidate (#465)
+
+- PR #462 exact head `4d8c3e06f444976dc88806aa7852c498fdc72e39`: 9/9 workflows, 19/19 jobs passed; hosted inline and file commissioning and both offline profiles passed. Merged `0ef27e2c905303f0899fb3405aa55b1d7d98bdfc`, tree `43abaf619990a1b5fbd5885e6e5377b03cba2938`. No manual JSON transfer needed in the updated wizard.
+- PR #464 remains open: 7/9 jobs passed. [Locked audit](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51997013728) found npm 22 affected entries (10 omit-dev), Composer 77 advisories across 15 runtime packages, Python 15 checked with no known advisories. This is not a scanner failure and neither an audit exception nor a production release is approved. Dependency resolution remains tracked in #463.
+- Core 8.3.10 signed commit `3664aa2e62469c60fe98e71f8c4dbc96f196d0ca`, tree `c36ac730cd2074469aec8659e76cbd2298f59c06` (8.3.6 verified merge base `f62686e09b1350a526fe662783f875deba28b42c`). Complete recursive comparison: 307 changed tracked paths, including 275 generated public/build paths. All unchanged-by-custom upstream changes taken exactly; three-way merge of DeviceController and TaskController locally reviewed to preserve F02 guards while admitting upstream masked credential persistence and task credential redaction. Source assets retained; Docker build rebuilds frontend. New upstream security regression tests included. Full CI and review pending; upstream lock metadata bump alone is not vulnerability remediation. Keep both issues open; no production deployment or release publication.
+
 ## 2026-12-26 — RC3 acceptance recorded; remove manual plan transfer (#461)
 
 - PR #460 documentation-only merged at `fac18e3a452ed7c810bc9f3b3817c96bc66f97df` after [CI 6/6 PASS](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51975917024); frozen candidate runtime unchanged.
