@@ -108,3 +108,9 @@ Before approving distribution:
 
 No additional runtime dependency, host prerequisite, storage constraint or
 service is introduced by this audit.
+
+## 2026-12-26 — targeted dependency remediation candidate
+
+The exact npm graph from Core integration `448277c788db02a8c4f5d517aacd146f470a79c2` had the same original manifest and lock blobs as this audit branch. [Isolated run 52008432627](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52008432627) verified both full and omit-dev audits with zero advisories, clean `npm ci --ignore-scripts`, and synthetic js-beautify, glob, editorconfig and stylus compatibility. The candidate removes the unused shadcn-vue development CLI, leaves the Monaco and Vue test-utils declared ranges unchanged, and scopes DOMPurify/glob/editorconfig overrides. The exact runner patch and both resulting files were independently hash-verified. Full normal CI still applies to this branch. Temporary resolver workflow removed; future diagnostics run only on a separate branch.
+
+Composer remediation remains deliberately unmerged: [run 52008106991](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52008106991) resolved zero full/runtime advisories using official phpseclib3_compat 1.0.0, phpseclib 4.0.5, LightSAML 6.2.3 and xmlseclibs 5.0.3. [Exact-lock runtime smoke 52009077990](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52009077990) passed synthetic SAML RSA SHA-256 signing/verification, tampered-data refusal, wrong-certificate refusal and direct RSA compatibility. The compatibility package does not emulate all phpseclib3 ASN.1 methods; xmlseclibs uses an ASN.1 fallback in key-type recognition, so further review is mandatory before promoting the Composer lock. No gate waiver, no release authorization; the existing Composer audit will remain failing until a safe candidate is applied. Existing SAML feature is not removed.
