@@ -6,6 +6,7 @@ Run from the trusted release on the Docker host. Never expose this CLI or
 Docker authority to the web application. Plans are input, not authorization.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools/f02"))
-from portable.provision import (MAX_INPUT, parse as parse_enrollment, ingress_selection,
+from portable.provision import (MAX_INPUT, parse as parse_enrollment, serialized, ingress_selection,
                                 INGRESS_APPROVAL, INGRESS_APPROVAL_VAR, INGRESS_BIND_VAR, INGRESS_PORT_VAR)
 from publisher.publish import Refused as EnrollmentRefused
 import portable_tls
@@ -675,7 +676,17 @@ echo "NATIVE_IDLE\n";
                               "inactive user tasks and drained native queues")
         demand(result == b"NATIVE_IDLE\n", "native work not quiescent")
 
-    def commission(self, policy, raw, apply, target_managed=True, target_native=False, target_presence=False):
+    def verify_enrollment(self, policy, sftp):
+        # The installed transport exposes its canonical enrollment in a
+        # root-only read-only mount. Compare a digest, never read keys to logs.
+        path = "/run/rconfig-f02/enrollment.json"
+        expected = hashlib.sha256(serialized(policy)).hexdigest()
+        observed = self.command(["docker", "exec", "--user", "0:0", sftp,
+                                 "sha256sum", path], "existing enrollment identity")
+        demand(observed == f"{expected}  {path}\n".encode(), "existing enrollment differs")
+
+    def commission(self, policy, raw, apply, target_managed=True, target_native=False, target_presence=False,
+                   *, verify_existing=False):
         target = (target_managed, target_native, target_presence)
         source_id = self.source_identity() if target_presence else None
         demand(target in APPROVALS, "unsupported target profile")
@@ -684,6 +695,10 @@ echo "NATIVE_IDLE\n";
         profiles = [mode for mask in range(8)
                     if all(not (mask & (1 << bit)) or enabled for bit, enabled in enumerate(target))
                     for mode in [tuple(bool(mask & (1 << bit)) for bit in range(3))]]
+        # A sealed notification profile is an exact terminal setup state, not
+        # an authorization to change its backup modes or downgrade the stack.
+        if self.notifications:
+            profiles = [target]
         states = {}
         for profile in profiles:
             cfg = self.config(*profile)
@@ -692,7 +707,7 @@ echo "NATIVE_IDLE\n";
             demand(required <= set(hashes), "incomplete config hashes")
             states[profile] = (cfg, images, hashes)
         cfg, images, hashes = states[target]
-        base = states[(False, False, False)][0]
+        base = cfg if self.notifications else states[(False, False, False)][0]
         self.volumes(cfg, set(base["volumes"]))
         self.networks(cfg, set(base["networks"]))
         errors = []
@@ -705,9 +720,11 @@ echo "NATIVE_IDLE\n";
         else:
             raise Refused("no matching additive source profile: " + "; ".join(errors))
         self.networks(cfg, set(states[current][0]["networks"]),
-                      before["horizon"] if current[1] else "")
+                      before["horizon"] if current[1] or self.notifications else "")
         self.check_rules(policy, before["horizon"])
-        if (target_native or target_presence) and current != target:
+        if verify_existing and current[0]:
+            self.verify_enrollment(policy, before["sftp"])
+        if self.notifications or ((target_native or target_presence) and current != target):
             self.check_native_work(before["horizon"])
         print("PORTABLE_COMMISSION_CHECK=PASS", flush=True)
         if not apply:
@@ -748,7 +765,7 @@ echo "NATIVE_IDLE\n";
                "unrelated service unexpectedly recreated")
         self.check_rules(policy, after["horizon"])
         self.volumes(cfg, set(cfg["volumes"]))
-        self.networks(cfg, set(cfg["networks"]), after["horizon"] if target_native else None)
+        self.networks(cfg, set(cfg["networks"]), after["horizon"] if target_native or self.notifications else None)
         if target_presence:
             observed = self.command(["docker", "exec", "--user", "1000:33", after["horizon"],
                                      "/bin/sh", str(Path("/var/www/html/rconfig/docker/production/portable_presence_source.sh"))],

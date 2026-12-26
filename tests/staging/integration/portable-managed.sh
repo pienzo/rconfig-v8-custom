@@ -325,7 +325,7 @@ test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence
 printf 'pwd\nbye\n' | client
 echo 'PORTABLE_ALL_BACKUP_MODES_AND_SOURCE_INTEGRITY=PASS'
 
-# Attach the actual email adapter to the commissioned three-mode installation.
+# Attach the actual email adapter via the unified wizard plan.
 # Only a closed loopback SMTP endpoint is used; history is not replayed.
 pc start scheduler
 pc up -d --no-deps --wait --wait-timeout 180 scheduler
@@ -343,10 +343,16 @@ foreach (["external_backup_rules","external_backup_check_runs","external_backup_
 }
 history="$(receipt_ledger pc)"
 test -n "$history"
+# Disposable fixture only: restore the previously accepted Native+Managed
+# runtime (retain the sealed Presence volume and all histories). This proves
+# one unified apply adds both Presence and notifications, not just the latter.
+nc up -d --no-deps --force-recreate --wait --wait-timeout 180 app horizon scheduler
+test "$history" = "$(receipt_ledger nc)"
+foundation_ids="$(for role in init bootstrap db redis sftp coordinator; do nc ps -aq "$role"; done)"
 python3 - "$fixture/notify.json" "$fixture/changed.json" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone, timedelta
-floor = (datetime.now(timezone.utc) + timedelta(seconds=90)).strftime("%Y-%m-%d %H:%M:%S")
+floor = (datetime.now(timezone.utc) + timedelta(seconds=180)).strftime("%Y-%m-%d %H:%M:%S")
 settings = {
     "custom-backup-notifications": {"enabled": True, "local_presence_enabled": True,
         "local_presence_from_utc": floor, "local_presence_events_email": "presence.present"},
@@ -361,18 +367,31 @@ for path in sys.argv[1:]:
     settings["rconfig-backup-email"]["host"] = "127.0.0.2"
 PY
 notify_cli() {
-    python3 -B docker/production/portable_notify.py --project "$project" --plan "$email_plan" "${storage_args[@]}" --profile "$fixture/notify.json" --presence-source "$presence_source" "$@"
+    python3 -B docker/production/portable_setup.py --project "$project" --plan "$email_plan" "${storage_args[@]}" --profile "$fixture/notify.json" --presence-source "$presence_source" --enrollment "$fixture/enrollment.json" "$@"
 }
 initial_notify="$(identity)"
 if notify_cli --apply; then exit 1; fi
-if notify_cli --plan "$unsupported_plan" --apply --approval notifications-loopback-v1; then exit 1; fi
-notify_cli --check | grep -Fx 'PORTABLE_NOTIFICATION_CHECK=PASS'
+if notify_cli --plan "$unsupported_plan" --apply --approval portable-setup-v1; then exit 1; fi
+notify_cli --check | grep -Fx 'PORTABLE_SETUP_CHECK=PASS (no changes)'
 test "$initial_notify" = "$(identity)"
-notify_cli --apply --approval notifications-loopback-v1 | grep -Fx 'PORTABLE_NOTIFICATION_APPLY=PASS (no rule or device activation)'
+notify_cli --apply --approval portable-setup-v1 | grep -Fx 'PORTABLE_SETUP_APPLY=PASS (rules and device approvals unchanged)'
+test "$foundation_ids" = "$(for role in init bootstrap db redis sftp coordinator; do notified ps -aq "$role"; done)"
+test "$history" = "$(receipt_ledger notified)"
 active_notify="$(identity)"
-notify_cli --apply --approval notifications-loopback-v1 | grep -Fx 'PORTABLE_NOTIFICATION_APPLY=PASS (no rule or device activation)'
-if notify_cli --profile "$fixture/changed.json" --apply --approval notifications-loopback-v1; then exit 1; fi
+notify_cli --check | grep -Fx 'PORTABLE_SETUP_CHECK=PASS (no changes)'
+notify_cli --apply --approval portable-setup-v1 | grep -Fx 'PORTABLE_SETUP_APPLY=PASS (rules and device approvals unchanged)'
+if notify_cli --profile "$fixture/changed.json" --check; then exit 1; fi
+if notify_cli --profile "$fixture/changed.json" --apply --approval portable-setup-v1; then exit 1; fi
+python3 - "$fixture/enrollment.json" "$fixture/changed-enrollment.json" <<'PYENROLL'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc["devices"][0]["filename"] = "changed-{run}.cfg"
+with open(sys.argv[2], "x") as stream:
+    json.dump(doc, stream)
+PYENROLL
+if notify_cli --enrollment "$fixture/changed-enrollment.json" --check; then exit 1; fi
 test "$active_notify" = "$(identity)"
+echo 'PORTABLE_UNIFIED_ONBOARDING_AND_REPEAT=PASS'
 # Use the existing real scheduled notification test with the same fixture
 # (two historical observations and three suspended Presence rules).
 notification_php="$(tail -n +2 tests/staging/integration/production-notifications.php)"
@@ -383,7 +402,7 @@ import json, sys, time
 from datetime import datetime, timezone
 floor = json.load(open(sys.argv[1]))["settings"]["custom-backup-notifications"]["local_presence_from_utc"]
 remaining = (datetime.strptime(floor, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).total_seconds()
-assert remaining <= 90
+assert remaining <= 180
 time.sleep(max(0, remaining + 1))
 PYFLOOR
 notification_probe seed

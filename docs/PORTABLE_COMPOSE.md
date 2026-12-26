@@ -967,3 +967,85 @@ data requires reviewed checkpoint recovery, not manual seal editing.
 The offline stop and consumer checks are operator responsibilities (the
 initializer deliberately has no Docker socket or host access). No change is
 authorized to a customer deployment by this candidate.
+
+## Unified first-run handoff (#456)
+
+After the initial portable Compose bootstrap, log in with the generated
+administrator credential and open **Setup Wizard**. The first page reports
+container-visible resources, the second collects expected workload, storage
+preference, backup modes and desired notification channels, and the final page
+recommends initial capacity and worker sizing. Download **one** JSON plan
+containing the entire selection. No provider credential or private key belongs
+in this plan, in browser storage, or in a Compose environment variable.
+
+Use the same reviewed local images, TLS settings, project and storage selections
+as the original installation. Prepare only inputs applicable to the selection:
+an enrollment of explicitly suspended Managed rules, device IDs, public sender
+keys and reviewed write budgets; an approved existing read-only directory for
+Local Presence; and, if channels were selected, an owner-only provider JSON
+profile (0600) with a future UTC floor and the appropriate provider approvals.
+The individual profile sections above describe their exact schemas and
+permissions. No input is needed for native-only backups. A new customer
+installation can use ordinary Docker named volumes without a dedicated disk,
+mkfs, host accounts, sshd or systemd.
+
+The wizard now shows a conditional command for its exact selections. Run it
+from the reviewed release directory on the Docker host with Python 3 and the
+existing Docker Compose CLI. For a native-only plan:
+
+```sh
+python3 -B docker/production/portable_setup.py --project PROJECT \
+  --plan rconfig-commissioning-plan.json --check
+python3 -B docker/production/portable_setup.py --project PROJECT \
+  --plan rconfig-commissioning-plan.json --apply --approval portable-setup-v1
+```
+
+For all backup modes and desired notification channels, the same plan is used
+for both stages (substitute reviewed local paths):
+
+```sh
+python3 -B docker/production/portable_setup.py --project PROJECT \
+  --plan rconfig-commissioning-plan.json --enrollment /approved/enrollment.json \
+  --presence-source /approved/backups --profile /approved/providers.json --check
+python3 -B docker/production/portable_setup.py --project PROJECT \
+  --plan rconfig-commissioning-plan.json --enrollment /approved/enrollment.json \
+  --presence-source /approved/backups --profile /approved/providers.json \
+  --apply --approval portable-setup-v1
+```
+
+Include the exact `--app-storage` and/or `--managed-storage` directory arguments
+when the reviewed plan selects these existing-directory volumes. Core application
+storage was selected before initial bootstrap; Managed storage is selected before
+its first provisioning. Existing storage cannot be silently relocated.
+For trusted TLS or a Managed network endpoint retain their explicitly reviewed
+environment variables and local image references. For maintenance, continue
+using the full selected overlay list as described above.
+
+The read-only check validates the plan schema, all local input shapes, provider
+selection and prospective floor, both desired Compose contracts and image
+identities, volumes/networks, and the current additive backup runtime. On an
+already-notified project it requires the exact complete configuration and
+checks the existing canonical enrollment and provider digests without printing
+either settings file. A successful check is not proof of provider connectivity,
+write capacity, or a delivered message; the runtime-specific provider preparation
+can only follow healthy backup commissioning.
+
+Apply explicitly commissions the selected backup modes, verifies their healthy
+sealed runtime, and then configures the selected notification channels with the
+existing networkless sealer and provider preflight. Existing seals are validated
+on repeat and healthy runtime identities are preserved. No backup rule, device
+approval, retention deletion, historical notification replay, or test send is
+authorized by this command. Return to the wizard to refresh the resource and
+runtime observations; activation of individual backups and provider acceptance
+remain separate operator actions.
+
+If interrupted after healthy backup commissioning but before notification
+commissioning, keep the same project and storage selections and repeat the same
+plan. If a not-yet-sealed prospective floor has expired, review a new future
+floor; the command never adjusts it automatically. A partial runtime transition,
+changed or partial seal, expired floor on unfinished sealed setup, or inconsistent
+existing data refuses instead of deleting volumes or rolling back automatically.
+Preserve the project and investigate or use a reviewed checkpoint recovery.
+No Docker SDK or socket is added to the web application. There are no new host
+services, privileges or filesystem changes beyond the existing reviewed Compose
+provisioning. The previous individual commissioning CLIs remain available.

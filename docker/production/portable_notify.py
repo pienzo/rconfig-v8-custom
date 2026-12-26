@@ -35,9 +35,8 @@ def verify_source(stack, source_id, horizon):
         pc.demand(observed == source_id and stack.source_identity() == source_id, "presence source identity changed")
 
 
-def commission(base, target, modes, channels, raw, apply):
-    managed, native, presence = profile = tuple(name in modes for name in ("managed_sftp", "native", "local_presence"))
-    source_id = base.source_identity() if presence else None
+def contract(base, target, profile):
+    managed = profile[0]
     original = base.config(*profile)
     desired = target.config(*profile)
     original_images, desired_images = base.images(original), target.images(desired)
@@ -49,6 +48,13 @@ def commission(base, target, modes, channels, raw, apply):
               "unexpected notification runtime changes")
     pc.demand(set(desired["volumes"]) == set(original["volumes"]) | {"notification_config"},
               "unexpected notification volumes")
+    return original, desired, original_images, desired_images, original_hashes, desired_hashes
+
+
+def commission(base, target, modes, channels, raw, apply):
+    managed, native, presence = profile = tuple(name in modes for name in ("managed_sftp", "native", "local_presence"))
+    source_id = base.source_identity() if presence else None
+    original, desired, original_images, desired_images, original_hashes, desired_hashes = contract(base, target, profile)
     target.volumes(desired, set(original["volumes"]))
     target.networks(desired, set(original["networks"]))
     try:
