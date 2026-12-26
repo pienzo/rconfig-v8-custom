@@ -20,6 +20,10 @@ const facts = {
 function button(wrapper, label) {
     return wrapper.findAll("button").find((item) => item.text() === label);
 }
+function embeddedPlan(command) {
+    const encoded = command.match(/--plan-b64=([A-Za-z0-9+/=]+)(?= )/)[1];
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))));
+}
 beforeEach(() => {
     vi.resetAllMocks();
     axios.get.mockResolvedValue({ data: facts });
@@ -55,7 +59,9 @@ test("reads resources, selects multiple modes and reviews an unapplied plan", as
     expect(button(wrapper, "Scarica piano JSON").exists()).toBe(true);
     const commands = wrapper.findAll("pre").map((item) => item.text());
     expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain("portable_setup.py --project PROGETTO --plan rconfig-commissioning-plan.json");
+    expect(commands[0]).toContain("portable_setup.py --project PROGETTO --plan-b64=");
+    expect(embeddedPlan(commands[0])).toEqual((await axios.post.mock.results[0].value).data);
+    expect(embeddedPlan(commands[1])).toEqual(embeddedPlan(commands[0]));
     expect(commands[0]).toContain("--enrollment /percorso/enrollment.json");
     expect(commands[0]).toContain("--profile /percorso/provider.json");
     expect(commands[0]).not.toContain("--presence-source");
@@ -108,8 +114,50 @@ test("native-only plan has a minimal operator command without private inputs", a
     await wrapper.find("form").trigger("submit");
     await flushPromises();
     const commands = wrapper.findAll("pre").map((item) => item.text());
-    expect(commands[0]).toBe("python3 -B docker/production/portable_setup.py --project PROGETTO --plan rconfig-commissioning-plan.json --check");
+    expect(commands[0]).toMatch(/^python3 -B docker\/production\/portable_setup\.py --project PROGETTO --plan-b64=[A-Za-z0-9+/=]+ --check$/);
+    expect(embeddedPlan(commands[0])).toEqual((await axios.post.mock.results[0].value).data);
     expect(commands[1]).not.toMatch(/--profile|--enrollment|--presence-source/);
     expect(axios.post).toHaveBeenCalledTimes(1);
     wrapper.unmount();
+});
+
+test("copies the exact check and apply commands and preserves manual copy on clipboard refusal", async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const response = {
+        version: 1, applied: false, plan_only: true,
+        workload: { backup_modes: ["native"], notification_channels: [], storage: "named_volume" },
+        recommendation: {
+            resource_tier: "compact", native_workers_per_supervisor_hint: 2,
+            estimated_payload_mib: 225, suggested_backup_space_mib: 5570,
+            application_storage_comparison: "above_estimate",
+        },
+    };
+    axios.post.mockResolvedValue({ data: response });
+    const wrapper = mount(PortableSetupPanel);
+    try {
+        await flushPromises();
+        await button(wrapper, "Avanti").trigger("click");
+        await wrapper.find("form").trigger("submit");
+        await flushPromises();
+        const commands = wrapper.findAll("pre").map((item) => item.text());
+        await button(wrapper, "Copia verifica").trigger("click");
+        await flushPromises();
+        expect(writeText).toHaveBeenLastCalledWith(commands[0]);
+        expect(wrapper.text()).toContain("Comando copiato");
+        await button(wrapper, "Copia applicazione").trigger("click");
+        await flushPromises();
+        expect(writeText).toHaveBeenLastCalledWith(commands[1]);
+        writeText.mockRejectedValueOnce(new Error("clipboard unavailable"));
+        await button(wrapper, "Copia verifica").trigger("click");
+        await flushPromises();
+        expect(wrapper.text()).toContain("Seleziona e copia il comando manualmente");
+        expect(wrapper.findAll("pre").map((item) => item.text())).toEqual(commands);
+        expect(axios.post).toHaveBeenCalledTimes(1);
+    } finally {
+        wrapper.unmount();
+        if (original) Object.defineProperty(navigator, "clipboard", original);
+        else delete navigator.clipboard;
+    }
 });

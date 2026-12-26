@@ -6,6 +6,7 @@ The web plan is nonsecret input, never authority over Docker. Use only from
 the trusted release on the deployment host after authenticated bootstrap.
 """
 import argparse
+import base64
 import hashlib
 from pathlib import Path
 import subprocess
@@ -17,10 +18,26 @@ from portable_notification_profile import parse
 
 APPROVAL = "portable-setup-v1"
 MODE_ORDER = ("managed_sftp", "native", "local_presence")
+ENCODED_PLAN_LIMIT = 4 * ((pc.PLAN_LIMIT + 2) // 3)
+
+
+def read_plan(args):
+    if args.plan is not None:
+        return pc.read_file(args.plan, pc.PLAN_LIMIT)
+    encoded = args.plan_b64
+    pc.demand(isinstance(encoded, str) and 0 < len(encoded) <= ENCODED_PLAN_LIMIT,
+              "invalid inline plan length")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, UnicodeError):
+        raise pc.Refused("invalid inline plan encoding") from None
+    pc.demand(0 < len(raw) <= pc.PLAN_LIMIT and base64.b64encode(raw).decode("ascii") == encoded,
+              "invalid inline plan encoding or size")
+    return raw
 
 
 def selected_inputs(args):
-    w = pc.validate_plan(pc.read_file(args.plan, pc.PLAN_LIMIT), allow_notifications=True)
+    w = pc.validate_plan(read_plan(args), allow_notifications=True)
     modes, channels = w["backup_modes"], w["notification_channels"]
     managed, _, presence = (name in modes for name in MODE_ORDER)
     pc.demand((args.enrollment is not None) == managed, "enrollment required only for Managed SFTP")
@@ -81,7 +98,9 @@ def commission(base, target, modes, channels, policy, raw, provider, apply):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
-    parser.add_argument("--plan", type=Path, required=True)
+    plan = parser.add_mutually_exclusive_group(required=True)
+    plan.add_argument("--plan", type=Path, help="reviewed nonsecret JSON file")
+    plan.add_argument("--plan-b64", help="reviewed nonsecret JSON embedded by the wizard")
     parser.add_argument("--enrollment", type=Path, help="reviewed public sender enrollment (Managed SFTP only)")
     parser.add_argument("--profile", type=Path, help="private provider JSON file (0600; selected channels only)")
     parser.add_argument("--presence-source", type=Path)
