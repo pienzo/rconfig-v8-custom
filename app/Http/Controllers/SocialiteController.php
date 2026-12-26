@@ -7,8 +7,8 @@ use App\Services\SocialAuth\GoogleAuth;
 use App\Services\SocialAuth\MicrosoftAuth;
 use App\Services\SocialAuth\OktaAuth;
 use App\Services\SocialAuth\Saml2Auth;
+use App\Services\SocialAuth\SocialAuthHandler;
 use App\Services\UserLog\UserLogActivity;
-use GuzzleHttp\Client;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
@@ -27,7 +27,9 @@ class SocialiteController
                 ->with('message', 'The socialite provider is not supported yet, or is blank.');
         }
 
-        return Socialite::driver($provider)->setHttpClient(new Client(['verify' => false]))->redirect();
+        SocialAuthHandler::normalizeOAuthRedirect($provider);
+
+        return Socialite::driver($provider)->redirect();
     }
 
     public function callback($provider, Request $request)
@@ -67,12 +69,9 @@ class SocialiteController
             return $user;
         }
 
-        // Guards against a third, unexpected case: the duplicate-key ('23000')
-        // branch in each *Auth::register() falls back to
-        // User::where('email', ...)->first(), which returns null if no row
-        // matches (e.g. the integrity violation was on a different
-        // constraint). Without this, a null $user would fall through to
-        // $user->is_socialite_approved below and throw.
+        // Guards against a third, unexpected case: register() returning
+        // neither a User nor a Response. Without this, a null $user would
+        // fall through to $user->is_socialite_approved below and throw.
         if (! $user instanceof User) {
             activityLogIt(__CLASS__, __FUNCTION__, 'error', "{$provider} authentication failed during user registration.", 'auth');
 

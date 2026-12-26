@@ -5,6 +5,28 @@ All notable changes to rConfig v8 Core are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.10] - 2026-12-22
+
+### Security
+- The login banner and password reset token are no longer compiled as Vue templates on the sign-in pages.
+
+## [8.3.9] - 2026-12-22
+
+### Security
+- SSO sign-in now validates the TLS certificate when fetching SAML2 identity provider metadata.
+
+## [8.3.8] - 2026-12-22
+
+### Fixed
+- Saving or cloning a device with MASK_DEVICE_CREDENTIALS on no longer overwrites its stored login with the masked text.
+
+## [8.3.7] - 2026-12-22
+
+### Security
+- Settings API responses no longer include the SMTP password or the default device passwords.
+- SSO sign-in no longer links a new identity to an existing account with the same email address.
+- Device credentials are no longer returned in category, credential set and task responses, and credential sets now honour MASK_DEVICE_CREDENTIALS.
+
 ## [8.3.6] - 2026-12-19
 
 ### Security

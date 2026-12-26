@@ -3,7 +3,9 @@
 namespace App\Services\SocialAuth;
 
 use App\Models\User;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use InvalidArgumentException;
 use Laravel\Socialite\Facades\Socialite;
 
 class SocialAuthHandler
@@ -12,6 +14,32 @@ class SocialAuthHandler
      * The role a freshly provisioned SSO account receives.
      */
     public const DEFAULT_ROLE = 'User';
+
+    /**
+     * Resolve relative OAuth callbacks against the configured application URL,
+     * never the inbound request origin. Retain the Socialite 5.32 behaviour
+     * while using the native phpseclib 3 compatible Socialite release.
+     */
+    public static function normalizeOAuthRedirect(string $provider): void
+    {
+        if (! in_array($provider, ['google', 'microsoft', 'okta'], true)) {
+            return;
+        }
+
+        $key = 'services.' . $provider . '.redirect';
+        $redirect = config($key);
+        if (! is_string($redirect) || ! str_starts_with($redirect, '/')) {
+            return;
+        }
+
+        $appUrl = config('app.url');
+        if (! is_string($appUrl) || ! filter_var($appUrl, FILTER_VALIDATE_URL)
+            || ! in_array(strtolower(parse_url($appUrl, PHP_URL_SCHEME) ?? ''), ['http', 'https'], true)) {
+            throw new InvalidArgumentException('An absolute HTTP(S) app.url is required for relative OAuth redirect URLs.');
+        }
+
+        config([$key => rtrim($appUrl, '/') . '/' . ltrim($redirect, '/')]);
+    }
 
     public static function checkErrors(Request $request, $driver)
     {
@@ -42,6 +70,7 @@ class SocialAuthHandler
         }
 
         try {
+            self::normalizeOAuthRedirect($driver);
             $authedUser = Socialite::driver($driver)->user();
         } catch (\Throwable $e) {
             $driverLabel = self::driverLabel($driver);
@@ -59,6 +88,22 @@ class SocialAuthHandler
         }
 
         return $authedUser;
+    }
+
+    /**
+     * Refuse an SSO login whose email already belongs to another rConfig account.
+     *
+     * The identity is never linked to that account by email: the provider's email
+     * claim is not proof of ownership, so linking let anyone who could choose an
+     * email at the identity provider sign in as an existing account, including an
+     * Admin (GHSA-97fw-9hq8-gp54). Accounts already linked by SSO id are unaffected.
+     */
+    public static function refuseEmailAlreadyInUse(?string $email): RedirectResponse
+    {
+        activityLogIt(__CLASS__, __FUNCTION__, 'warning', "SSO login refused: the email {$email} already belongs to another account.", 'auth');
+
+        return redirect()->route('login')
+            ->with('message', 'An account with this email address already exists. Contact your administrator.');
     }
 
     /**

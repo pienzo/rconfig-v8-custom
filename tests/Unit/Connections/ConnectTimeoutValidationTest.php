@@ -1,7 +1,7 @@
 <?php
 
 use App\Http\Controllers\Connections\SSH\Connect as SshConnect;
-use phpseclib4\Net\SSH2;
+use phpseclib3\Net\SSH2;
 use Tests\Unit\Connections\DeviceParamsBuilder;
 
 function resolveSshTimeout(mixed $timeout): int
