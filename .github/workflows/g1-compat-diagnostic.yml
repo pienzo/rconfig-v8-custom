@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
-  saml:
-    name: Exact Composer candidate SAML and RSA smoke (synthetic)
+  native3:
+    name: Resolve native phpseclib 3.0.60 and audit actual Core call sites
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,22 +25,46 @@ jobs:
           php-version: '8.4'
           extensions: ftp, gd, ldap, sockets, pdo_mysql
           coverage: none
-      - name: Verify the exact candidate, install and test synthetic signatures
+      - name: Inventory actual Core usages and resolve native security release (no shim)
         working-directory: candidate
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 448277c788db02a8c4f5d517aacd146f470a79c2
           test -z "$(git status --porcelain)"
-          base64 -d ../diagnostics/.github/diagnostics/g1-composer-patch.b64 | gzip -d > "$RUNNER_TEMP/compat.patch"
-          echo "59d2179d7129765e9987aeda02909e9e721e325983e68f25aa910fd02bd10fce  $RUNNER_TEMP/compat.patch" | sha256sum -c
-          git apply --check "$RUNNER_TEMP/compat.patch"
-          git apply "$RUNNER_TEMP/compat.patch"
-          cat <<'CHECKSUM' | sha256sum -c
-          9615e5472f8842a85a23fcfee6d26a589309dfaa6d789f0dc63f3a0a8cc45bde  composer.json
-          d1ec1edaf94644c3cdbf28dec556372e41a658f0ab42601df2c651504855447e  composer.lock
-          CHECKSUM
+          echo 'API_INVENTORY_BEGIN'
+          git grep -n -I -E 'phpseclib[34]|phpseclib/phpseclib' -- '*.php' composer.json ':!public' || test "$?" -eq 1
+          echo 'API_INVENTORY_END'
+          composer --no-plugins --no-scripts show phpseclib/phpseclib 3.0.60 --all --format=json
+          composer --no-plugins --no-scripts require 'phpseclib/phpseclib:^3.0.60' --no-update --no-interaction
+          composer --no-plugins --no-scripts update \
+            guzzlehttp/guzzle laravel/framework league/commonmark litesaml/lightsaml \
+            nesbot/carbon phpseclib/phpseclib predis/predis robrichards/xmlseclibs \
+            symfony/error-handler symfony/http-foundation symfony/http-kernel \
+            symfony/mailer symfony/mime symfony/psr-http-message-bridge symfony/routing \
+            socialiteproviders/saml2 socialiteproviders/manager \
+            --with-all-dependencies --minimal-changes --no-install --no-interaction
+          python3 - <<'PY'
+          import json,subprocess
+          from pathlib import Path
+          before=json.loads(subprocess.check_output(['git','show','HEAD:composer.json']))
+          after=json.loads(Path('composer.json').read_text())
+          before['require']['phpseclib/phpseclib']='^3.0.60'
+          assert before==after, 'Unexpected root requirement changes'
+          p={x['name']:x for x in json.loads(Path('composer.lock').read_text())['packages']}
+          assert p['phpseclib/phpseclib']['version']=='3.0.60'
+          assert 'phpseclib/phpseclib3_compat' not in p
+          for name in ('phpseclib/phpseclib','litesaml/lightsaml','robrichards/xmlseclibs','socialiteproviders/saml2'):
+              print(name,p[name]['version'],p[name]['source']['reference'])
+          PY
+          git diff --check HEAD -- composer.json composer.lock
           composer --no-plugins --no-scripts audit --locked --format=json --abandoned=fail
           composer --no-plugins --no-scripts audit --locked --no-dev --format=json --abandoned=fail
+          sha256sum composer.json composer.lock
+          git diff --binary HEAD -- composer.json composer.lock > "$RUNNER_TEMP/native3.patch"
+          sha256sum "$RUNNER_TEMP/native3.patch"
+          echo NATIVE3_PATCH_BEGIN
+          gzip -n -c "$RUNNER_TEMP/native3.patch" | base64 -w 76
+          echo NATIVE3_PATCH_END
           composer --no-plugins --no-scripts install --no-interaction --prefer-dist --no-dev
-          php -l ../diagnostics/.github/diagnostics/g1-saml-smoke.php
           php ../diagnostics/.github/diagnostics/g1-saml-smoke.php
+          php -r 'require "vendor/autoload.php"; foreach (["decodeBER","asn1map","encodeDER"] as $method) { if (!method_exists(\phpseclib3\File\ASN1::class,$method)) { throw new RuntimeException("Missing ASN1 method: ".$method); } } echo "NATIVE_ASN1_API_PRESENT=PASS\n";'
