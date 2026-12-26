@@ -10,6 +10,8 @@ RUN apt-get update \
 COPY publisher/publish.py publisher/issue_grant.py publisher/controller.py /opt/f02/publisher/
 COPY portable/inbox.py portable/session.py portable/sender_binding.py portable/budget.py portable/coordinator.py portable/provision.py /opt/f02/portable/
 RUN chown -R root:root /opt/f02 && chmod -R go-w /opt/f02
+ARG RCONFIG_APP_BASE_ID=unknown
+LABEL org.rconfig.custom.base-image-id="${RCONFIG_APP_BASE_ID}"
 WORKDIR /opt/f02
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/bin/python3", "-E", "-s", "-B", "-m", "portable.coordinator"]

@@ -4,6 +4,37 @@
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+[[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+# Accept the original disposable build tag or the verified offline alias for
+# the identical source revision. Never accept a movable unrelated reference.
+verify_sftp_image() {
+    local ref="${RCONFIG_SFTP_IMAGE:-}" image_id revision
+    if [[ "$ref" != rconfig-custom-ci:portable-sftp &&
+          ! "$ref" =~ ^rconfig-v8-custom-offline-sftp:sha-[0-9a-f]{64}$ ]]; then
+        echo 'PORTABLE_SFTP_IMAGE_CONTRACT=REFUSED (reference)' >&2
+        return 1
+    fi
+    if ! image_id="$(docker image inspect -f '{{.Id}}' "$ref")" ||
+       [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        echo 'PORTABLE_SFTP_IMAGE_CONTRACT=REFUSED (local identity)' >&2
+        return 1
+    fi
+    if ! revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" ||
+       [[ "$revision" != "$GITHUB_SHA" ]]; then
+        echo 'PORTABLE_SFTP_IMAGE_CONTRACT=REFUSED (revision)' >&2
+        return 1
+    fi
+    if [[ "$ref" != rconfig-custom-ci:portable-sftp &&
+          "$ref" != "rconfig-v8-custom-offline-sftp:sha-${image_id#sha256:}" ]]; then
+        echo 'PORTABLE_SFTP_IMAGE_CONTRACT=REFUSED (alias identity)' >&2
+        return 1
+    fi
+    echo 'PORTABLE_SFTP_IMAGE_CONTRACT=PASS'
+}
+verify_sftp_image
+if [[ "$#" = 1 && "$1" = --image-contract-only ]]; then
+    exit 0
+fi
 test "$#" = 7
 project="$1"
 plan="$2"
@@ -16,7 +47,6 @@ test "$project" = "rconfig-portable-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 export RCONFIG_PORTABLE_MANAGED_APPROVAL=managed-loopback-v1
 export RCONFIG_SFTP_PORT=22222
 test -z "$(ss -H -ltn 'sport = :22222')"
-test "$RCONFIG_SFTP_IMAGE" = rconfig-custom-ci:portable-sftp
 fixture="$(mktemp -d)"
 chmod 700 "$fixture"
 umask 077

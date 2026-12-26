@@ -1049,3 +1049,87 @@ Preserve the project and investigate or use a reviewed checkpoint recovery.
 No Docker SDK or socket is added to the web application. There are no new host
 services, privileges or filesystem changes beyond the existing reviewed Compose
 provisioning. The previous individual commissioning CLIs remain available.
+
+## Offline portable deployment bundle v2 (#458)
+
+The older three-image candidate bundle remains valid for the legacy profiles,
+but is not sufficient for portable Compose. The optional paired
+`--init-id` and `--sftp-id` export arguments produce a version-2
+`portable-release-candidate` with all five linux/amd64 image IDs:
+application, MariaDB, Redis, matching coordinator and portable SFTP.
+The application and SFTP build labels must match the exact approved Git
+revision; the coordinator inherits that revision from the application and
+must also declare its exact application image ID and contain its filesystem
+layers as a strict prefix. Labels and local IDs are consistency checks,
+not substitutes for a trusted build and authenticated checksum fingerprint.
+The candidate contains the complete archived Git source (including its
+license, Dockerfiles and all portable Compose overlays), no installed state
+or credentials, and five immutable local Compose aliases in `images.env`.
+
+An authorized release-builder can reuse the existing application build
+with `SOURCE_REVISION` equal to the clean worktree HEAD. Build the matching
+coordinator using the exact reviewed application reference and the
+`RCONFIG_APP_BASE_ID` build argument equal to its inspected image ID; build
+the SFTP runtime target with the same `SOURCE_REVISION`. Pass all five
+inspected image IDs to `docker/production/bundle.py export --source ...
+--revision ... --bundle ... --app-id ... --db-id ... --redis-id ...
+--init-id ... --sftp-id ...`. Do not reuse a candidate directory or retag an
+unverified image. Authenticate the printed SHA256 of SHA256SUMS separately
+from the bundle transfer.
+
+### Test VM handoff (offline, no local image builds)
+
+After transferring the candidate directory, on a compatible Linux amd64
+Docker/Compose host with Python 3.12+:
+
+1. Verify the SHA256 of `SHA256SUMS` against the authenticated value supplied
+   separately by the release operator, then run `sha256sum -c SHA256SUMS`
+   in the bundle directory **before executing its helper**. Keep the
+   directory private and under the operator's control.
+2. With the verified bundle directory as the current directory and SUMS_SHA
+   set to that reviewed 64-hex fingerprint:
+
+   ```sh
+   python3 -B bundle.py load --bundle . --expected-sums-sha256 "$SUMS_SHA"
+   python3 -B bundle.py prepare --bundle . --expected-sums-sha256 "$SUMS_SHA" \
+     --destination /approved/new-rconfig-deployment
+   ```
+
+   The second command rechecks local image identities and extracts the
+   verified source into an exclusively new directory. It rejects links,
+   path escape, duplicate members, nonregular files, reserved image-env
+   collisions, or an existing destination. No volumes, containers,
+   listeners, credentials, partitions or host services are created by
+   either command. On a partial preparation, review rather than overwrite
+   the destination. The old bundle remains usable with verify/load/check-local
+   but cannot prepare the portable deployment.
+3. From the prepared directory, load the five verified local references
+   into the operator environment (also used by the later commissioning CLI)
+   and start the default dormant Compose profile:
+
+   ```sh
+   set -a
+   . ./images.env
+   set +a
+   export RCONFIG_PORTABLE_LAB_APPROVAL=loopback-only-v1
+   docker compose --env-file /dev/null -p PROJECT -f compose.portable.yaml up -d --wait --wait-timeout 300
+   ```
+
+   Replace PROJECT with a new reviewed project name. For a direct trusted
+   endpoint or an existing-directory application volume, review the
+   corresponding selection and include its overlay from the first start,
+   as documented above. Do not silently convert an existing deployment.
+4. Sign in with the generated administrator credential (privately retrieve
+   it as described in the first-install section); follow the authenticated
+   setup wizard and its single check/apply handoff. Keep the same Compose
+   project, image references, TLS and storage selections on subsequent
+   operations. Select channels and device approvals explicitly; none are
+   enabled by loading the bundle.
+
+Hosted CI exports a clean worktree at the exact built revision, removes
+only the newly created bundle aliases, imports them back, prepares a new
+directory and verifies that the import/preparation did not change container
+inventory. The existing named-volume and bind-backed/trusted-TLS end-to-end
+suites then use that extracted directory and the five offline aliases.
+No registry publication, tag, independent VM acceptance, provider send or
+general production approval is implied.
