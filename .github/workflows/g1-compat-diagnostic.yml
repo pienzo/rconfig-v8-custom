@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   native3:
-    name: Resolve native phpseclib 3.0.60 and audit actual Core call sites
+    name: Native patched crypto with exact compatible Socialite and SAML smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,9 +35,9 @@ jobs:
           git grep -n -I -E 'phpseclib[34]|phpseclib/phpseclib' -- '*.php' composer.json ':!public' || test "$?" -eq 1
           echo 'API_INVENTORY_END'
           composer --no-plugins --no-scripts show phpseclib/phpseclib 3.0.60 --all --format=json
-          composer --no-plugins --no-scripts require 'phpseclib/phpseclib:^3.0.60' --no-update --no-interaction
+          composer --no-plugins --no-scripts require 'phpseclib/phpseclib:^3.0.60' 'laravel/socialite:5.30.0' --no-update --no-interaction
           composer --no-plugins --no-scripts update \
-            guzzlehttp/guzzle laravel/framework league/commonmark litesaml/lightsaml \
+            guzzlehttp/guzzle laravel/framework laravel/socialite league/commonmark litesaml/lightsaml \
             nesbot/carbon phpseclib/phpseclib predis/predis robrichards/xmlseclibs \
             symfony/error-handler symfony/http-foundation symfony/http-kernel \
             symfony/mailer symfony/mime symfony/psr-http-message-bridge symfony/routing \
@@ -49,11 +49,13 @@ jobs:
           before=json.loads(subprocess.check_output(['git','show','HEAD:composer.json']))
           after=json.loads(Path('composer.json').read_text())
           before['require']['phpseclib/phpseclib']='^3.0.60'
+          before['require']['laravel/socialite']='5.30.0'
           assert before==after, 'Unexpected root requirement changes'
           p={x['name']:x for x in json.loads(Path('composer.lock').read_text())['packages']}
           assert p['phpseclib/phpseclib']['version']=='3.0.60'
+          assert p['laravel/socialite']['version']=='v5.30.0'
           assert 'phpseclib/phpseclib3_compat' not in p
-          for name in ('phpseclib/phpseclib','litesaml/lightsaml','robrichards/xmlseclibs','socialiteproviders/saml2'):
+          for name in ('phpseclib/phpseclib','laravel/socialite','litesaml/lightsaml','robrichards/xmlseclibs','socialiteproviders/saml2'):
               print(name,p[name]['version'],p[name]['source']['reference'])
           PY
           git diff --check HEAD -- composer.json composer.lock
@@ -62,9 +64,10 @@ jobs:
           sha256sum composer.json composer.lock
           git diff --binary HEAD -- composer.json composer.lock > "$RUNNER_TEMP/native3.patch"
           sha256sum "$RUNNER_TEMP/native3.patch"
-          echo NATIVE3_PATCH_BEGIN
+          echo NATIVE3_SOCIALITE_PATCH_BEGIN
           gzip -n -c "$RUNNER_TEMP/native3.patch" | base64 -w 76
-          echo NATIVE3_PATCH_END
+          echo NATIVE3_SOCIALITE_PATCH_END
           composer --no-plugins --no-scripts install --no-interaction --prefer-dist --no-dev
           php ../diagnostics/.github/diagnostics/g1-saml-smoke.php
+          php -r 'require "vendor/autoload.php"; $ssh = new \phpseclib3\Net\SSH2("127.0.0.1", 22, 1); $ssh->setWindowSize(80,24); $ssh->setPreferredAlgorithms(["kex"=>["curve25519-sha256"]]); $ansi=new \phpseclib3\File\ANSI(); $ansi->setDimensions(80,24); $ansi->appendString("synthetic"); if (!str_contains($ansi->getScreen(),"synthetic")) throw new RuntimeException("ANSI screen mismatch"); echo "SSH_AND_ANSI_API=PASS\n";'
           php -r 'require "vendor/autoload.php"; foreach (["decodeBER","asn1map","encodeDER"] as $method) { if (!method_exists(\phpseclib3\File\ASN1::class,$method)) { throw new RuntimeException("Missing ASN1 method: ".$method); } } echo "NATIVE_ASN1_API_PRESENT=PASS\n";'
