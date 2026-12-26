@@ -13,70 +13,8 @@ permissions:
 # Disposable resolver only: no force, ignores, project scripts, token writes,
 # branch changes, actual provider traffic or production deployment.
 jobs:
-  composer:
-    name: Resolve SAML with official phpseclib compatibility package
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: 448277c788db02a8c4f5d517aacd146f470a79c2
-          persist-credentials: false
-      - uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc
-        with:
-          php-version: '8.4'
-          extensions: ftp, gd, ldap, sockets, pdo_mysql
-          coverage: none
-      - name: Resolve exact compatible version without installing project packages
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 448277c788db02a8c4f5d517aacd146f470a79c2
-          test -z "$(git status --porcelain)"
-          composer --no-plugins --no-scripts --version
-          sha256sum composer.json composer.lock
-          composer --no-plugins --no-scripts require 'phpseclib/phpseclib3_compat:1.0.0' --no-update --no-interaction
-          status=0
-          composer --no-plugins --no-scripts update \
-            guzzlehttp/guzzle laravel/framework league/commonmark litesaml/lightsaml \
-            nesbot/carbon phpseclib/phpseclib phpseclib/phpseclib3_compat predis/predis robrichards/xmlseclibs \
-            symfony/error-handler symfony/http-foundation symfony/http-kernel \
-            symfony/mailer symfony/mime symfony/psr-http-message-bridge symfony/routing \
-            socialiteproviders/saml2 socialiteproviders/manager \
-            --with-all-dependencies --minimal-changes --no-install --no-interaction || status=$?
-          echo "COMPAT_RESOLUTION_STATUS=$status"
-          if [ "$status" -ne 0 ]; then exit "$status"; fi
-          python3 - <<'PY'
-          from pathlib import Path
-          import json, subprocess
-          before=json.loads(subprocess.check_output(["git","show","HEAD:composer.json"]))
-          after=json.loads(Path("composer.json").read_text())
-          before["require"]["phpseclib/phpseclib3_compat"]="1.0.0"
-          assert before==after, "Unexpected manifest change"
-          lock=json.loads(Path("composer.lock").read_text())
-          p={x["name"]:x for x in lock["packages"]}
-          assert p["phpseclib/phpseclib3_compat"]["version"]=="1.0.0"
-          assert p["phpseclib/phpseclib3_compat"]["source"]["reference"]=="52d37d2b7bffa18909d930b955b186682e04d54a"
-          assert p["phpseclib/phpseclib"]["version"].lstrip("v").startswith("4.")
-          for name in ("phpseclib/phpseclib", "phpseclib/phpseclib3_compat", "laravel/socialite", "litesaml/lightsaml", "robrichards/xmlseclibs", "socialiteproviders/saml2"):
-              print(name, p[name]["version"])
-          PY
-          test ! -d vendor
-          git diff --check HEAD -- composer.json composer.lock
-          git diff --stat HEAD -- composer.json composer.lock
-          sha256sum composer.json composer.lock
-          git diff --binary HEAD -- composer.json composer.lock > "$RUNNER_TEMP/compat.patch"
-          sha256sum "$RUNNER_TEMP/compat.patch"
-          echo "COMPAT_PATCH_BEGIN"
-          gzip -n -c "$RUNNER_TEMP/compat.patch" | base64 -w 76
-          echo "COMPAT_PATCH_END"
-          audit=0
-          composer --no-plugins --no-scripts audit --locked --format=json --abandoned=fail || audit=$?
-          runtime=0
-          composer --no-plugins --no-scripts audit --locked --no-dev --format=json --abandoned=fail || runtime=$?
-          test "$audit" = 0 && test "$runtime" = 0
-
   npm:
-    name: Resolve frontend graph and inventory remaining build peers
+    name: Resolve remaining frontend build-only dependency chains
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -87,7 +25,7 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: '22'
-      - name: Keep Monaco and test-utils declared ranges, remove unused CLI
+      - name: Propose exact scoped build dependency updates
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 448277c788db02a8c4f5d517aacd146f470a79c2
@@ -100,7 +38,11 @@ jobs:
           done
           test "$(npm view dompurify@3.5.2 version --registry=https://registry.npmjs.org)" = 3.5.2
           npm pkg delete devDependencies.shadcn-vue
-          npm pkg set 'overrides.monaco-editor.dompurify=3.5.2'
+          # Explicit scoped compatibility candidates, not a blanket forced audit fix.
+          # Actual historical consumers are js-beautify CLI and optional Stylus.
+          npm pkg set 'overrides.monaco-editor.dompurify=3.5.2' \
+            'overrides.js-beautify.glob=15.0.15' 'overrides.js-beautify.editorconfig=4.0.3' \
+            'overrides.stylus.glob=15.0.15'
           npm install --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
           # Request removal of unneeded optional Stylus peer using npm, not manual lock editing.
           npm uninstall stylus --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
@@ -114,6 +56,8 @@ jobs:
           after=json.loads(Path("package.json").read_text())
           del before["devDependencies"]["shadcn-vue"]
           before["overrides"]["monaco-editor"]={"dompurify":"3.5.2"}
+          before["overrides"]["js-beautify"]={"glob":"15.0.15","editorconfig":"4.0.3"}
+          before["overrides"]["stylus"]={"glob":"15.0.15"}
           assert before==after, "Unexpected manifest change"
           lock=json.loads(Path("package-lock.json").read_text())
           for k,v in lock["packages"].items():
@@ -134,3 +78,34 @@ jobs:
           runtime=0
           npm audit --package-lock-only --ignore-scripts --omit=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json || runtime=$?
           test "$status" = 0 && test "$audit" = 0 && test "$runtime" = 0
+      - name: Test build dependency compatibility on synthetic inputs
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --include=dev --include=optional --include=peer --registry=https://registry.npmjs.org
+          node --input-type=commonjs <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const {createRequire} = require('node:module');
+          const base = fs.mkdtempSync(path.join(os.tmpdir(), 'g1-compat-'));
+          (async () => {
+            try {
+              fs.writeFileSync(path.join(base, '.editorconfig'), 'root = true\n[*]\nindent_style = space\nindent_size = 2\n');
+              fs.writeFileSync(path.join(base, 'fixture.js'), 'function foo(){return 1;}');
+              const beautifier = require('js-beautify');
+              assert.match(beautifier.js('function foo(){return 1;}'), /return 1;/);
+              const req = createRequire(require.resolve('js-beautify'));
+              const glob = req('glob');
+              assert.deepEqual(glob.globSync('*.js', {cwd:base}), ['fixture.js']);
+              const settings = await req('editorconfig').parse(path.join(base,'fixture.js'));
+              assert.equal(settings.indent_size, 2);
+              const stylus = require('stylus');
+              const stylusReq = createRequire(require.resolve('stylus'));
+              assert.deepEqual(stylusReq('glob').globSync('*.js', {cwd:base}), ['fixture.js']);
+              assert.match(stylus.render('body\n  color red\n'), /color:\s*#f00|color:\s*red/);
+              console.log('G1_FRONTEND_SCOPED_COMPATIBILITY=PASS');
+            } finally { fs.rmSync(base,{recursive:true,force:true}); }
+          })().catch(error=>{console.error(error);process.exitCode=1;});
+          JS
+          git diff --exit-code HEAD -- composer.json composer.lock
