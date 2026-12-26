@@ -5,9 +5,14 @@
 **Checkpoint:** 2026-12-26
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #455 merged after 5/5 workflows and 11/11 jobs PASS, including actual offline certificate renewal, exact filesystem ownership and interrupted transaction recovery. Issue #456 proposes one authenticated wizard-plan handoff and a single operator check/apply for all backup and notification modes. Release gate #424 remains open for hosted unified onboarding acceptance, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
+**Current gate:** PR #457 merged after 9/9 workflows and 19/19 jobs PASS; unified wizard commissioning accepted for both named and bind storage. Issue #458 prepares the five-image portable offline distribution and exact extracted-source acceptance. Release gate #424 remains open for hosted package acceptance, independent VM end-to-end/restore, authorized real provider acceptance, licensing/dependency review and G1–G6 approval.
 
 
+
+## 2026-12-26 — Unified commissioning accepted; portable package candidate (#458)
+
+- PR #457 exact head `058603a64af34f7030bcdc51296b8e6562878034`: **9/9 workflows, 19/19 jobs PASS** ([production bootstrap #51874533284](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51874533284), [CI #51874533270](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51874533270)). Fast job 160379274535: all 11 unified orchestration tests PASS. Runtime job 160379541633: actual `PORTABLE_UNIFIED_ONBOARDING_AND_REPEAT=PASS` for both profiles, explicit/mismatched provider/enrollment refusal, TLS renewal and preserved bind-backed data PASS. PHP 2451 passed / 12 skipped (11929 assertions), supplemental 5/19; frontend 70 files PASS, real Chromium suites PASS. Squash merge `55e0014130f459fce95aa849d121a5969e569248` has the entire exact tested tree `cc87152a4208ccfe87dd2a83d2d354d8de6d565c`.
+- Issue #458: extend prior version-1 offline exporter without breaking old bundles; version-2 contains app, DB, Redis, exact-revision coordinator and SFTP image IDs with exact base-ID and root filesystem ancestry validation. Add safe exclusive fresh source preparation with strict regular-member/overlay checks and generated five-image environment; no automatic service or host changes. Local 14/14 bundle tests PASS (8 new); shell and Python syntax PASS. Existing hosted runtime step will export from the exact clean worktree, reload bundle aliases, prepare deployment, and execute both existing actual portable end-to-end suites from extracted source. No registry publish or release tag; actual Docker validation and independent VM acceptance pending.
 
 ## 2026-12-26 — Trusted HTTPS renewal accepted; unified first-run handoff candidate (#456)
 

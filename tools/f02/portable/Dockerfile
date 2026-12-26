@@ -17,6 +17,8 @@ RUN chown -R root:root /opt/f02 /etc/ssh/f02_sshd_config \
     && chmod 0555 /opt/f02/subsystem
 # No accounts, key material, test fixture, port publishing or implicit setup.
 # Mount/provision protected state and users only inside this dedicated service.
+ARG SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.revision="${SOURCE_REVISION}"
 EXPOSE 2222
 ENTRYPOINT ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/f02_sshd_config"]
 
