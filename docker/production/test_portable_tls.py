@@ -102,3 +102,89 @@ class TrustedTLS(unittest.TestCase):
             with self.assertRaises(Refused):
                 initialize(root, self.origin, "UTC", lambda: self.fail())
             self.assertEqual(before, {name: ((root / name).read_bytes(), (root / name).stat().st_ino) for name in FILES})
+
+    @unittest.skipUnless(os.geteuid() == 0, "root filesystem metadata required")
+    def test_explicit_renewal_refusal_and_crash_resume(self):
+        import fcntl
+        import hashlib
+        from unittest.mock import patch
+        from portable_init import rotate_tls, signature
+
+        def material(chain, key, ca, bind="127.0.0.1"):
+            return {"chain": chain.decode("ascii"), "key": key.decode("ascii"),
+                    "seal": {"bind": bind, **{k: hashlib.sha256(v).hexdigest()
+                                             for k, v in (("chain", chain), ("key", key), ("ca", ca))}}}
+        self.run_openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj",
+                         "/CN=rconfig-ci.example.invalid", "-keyout", "renew.key", "-out", "renew.csr")
+        self.run_openssl("x509", "-req", "-in", "renew.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                         "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "renew.pem")
+        chain, key = [(self.root / name).read_bytes() for name in ("renew.pem", "renew.key")]
+        tls.verify(chain, key, self.ca, self.origin)
+        old, new = material(self.chain, self.key, self.ca), material(chain, key, self.ca)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for name in DIRS:
+                (root / name).mkdir()
+            initialize(root, self.origin, "UTC", lambda: None, trusted=old)
+            def capture():
+                return {name: ((root / name).read_bytes(), (root / name).stat().st_ino) for name in FILES}
+            before = capture()
+            def rotate(target=new, apply=False, origin=self.origin, timezone="UTC", data=lambda: None):
+                return rotate_tls(root, origin, timezone, target, data, apply=apply)
+            self.assertEqual(rotate(old), "existing")
+            self.assertEqual(rotate(), "ready")
+            with self.assertRaises(Refused):
+                rotate(material(chain, key, self.ca, "127.0.0.2"), True)
+            with self.assertRaises(Refused):
+                rotate(apply=True, timezone="Europe/Rome")
+            with self.assertRaises(Refused):
+                rotate(apply=True, origin="https://other.example.invalid:28443")
+            with self.assertRaises(Refused):
+                rotate(apply=True, data=lambda: (_ for _ in ()).throw(Refused("missing data")))
+            with self.assertRaises(Refused):
+                initialize(root, self.origin, "UTC", lambda: self.fail(), trusted=new)
+            with (root / "state/lock").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    rotate(apply=True)
+            self.assertEqual(capture(), before)
+            # Interrupt second atomic replacement after chain has been installed.
+            real_replace = os.replace
+            def interrupted(src, dst):
+                if dst == root / "tls/rconfig_https_key":
+                    raise OSError("simulated interruption")
+                real_replace(src, dst)
+            with patch("portable_init.os.replace", side_effect=interrupted):
+                with self.assertRaises(OSError):
+                    rotate(apply=True)
+            journal = root / "state/tls-rotation.json"
+            self.assertTrue(journal.exists())
+            self.assertEqual((root / "tls/rconfig_https_chain").read_bytes(), chain)
+            self.assertEqual((root / "tls/rconfig_https_key").read_bytes(), self.key)
+            with self.assertRaises(Refused):
+                initialize(root, self.origin, "UTC", lambda: self.fail(), trusted=new)
+            with self.assertRaises(Refused):
+                rotate(old, True)
+            partial = capture()
+            self.assertEqual(rotate(), "resume")
+            self.assertEqual(capture(), partial)
+            # The journal must also refuse unrelated secret drift.
+            env = root / "config/.env"
+            original = env.read_bytes()
+            env.write_bytes(original + b"\n")
+            with self.assertRaises(Refused):
+                rotate(apply=True)
+            env.write_bytes(original)
+            self.assertEqual(rotate(apply=True), "rotated")
+            self.assertFalse(journal.exists())
+            after = capture()
+            self.assertEqual(after["tls/rconfig_https_chain"][0], chain)
+            self.assertEqual(after["tls/rconfig_https_key"][0], key)
+            self.assertEqual({k: v for k, v in before.items() if not k.startswith("tls/")},
+                             {k: v for k, v in after.items() if not k.startswith("tls/")})
+            self.assertEqual(rotate(apply=True), "existing")
+            self.assertEqual(capture(), after)
+            self.assertEqual(signature(root), {k: hashlib.sha256(v[0]).hexdigest()
+                                               for k, v in after.items()})
+            self.assertEqual(initialize(root, self.origin, "UTC", lambda: self.fail(),
+                                        trusted=new), "existing")

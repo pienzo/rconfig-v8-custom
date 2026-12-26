@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Root-sealed first-run configuration; never repairs or replaces a deployment."""
+"""Root-sealed first-run configuration and explicit offline TLS renewal."""
 import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -42,13 +43,19 @@ def checked_path(path, mode, gid, directory=False):
     require(path.resolve(strict=True) == path)
 
 
-def signature(root):
+def signature(root, rotation=False):
     result = {}
     for folder, (mode, gid) in DIRS.items():
         checked_path(root / folder, mode, gid, True)
         if folder != "state":
-            require({p.name for p in (root / folder).iterdir()}
-                    == {Path(p).name for p in FILES if p.startswith(folder + "/")})
+            actual = {p.name for p in (root / folder).iterdir()}
+            expected = {Path(p).name for p in FILES if p.startswith(folder + "/")}
+            if rotation and folder == "tls":
+                for name, mode in ((".rotate-chain", 0o444), (".rotate-key", 0o400)):
+                    if name in actual:
+                        checked_stage(root / folder / name, mode)
+                        actual.remove(name)
+            require(actual == expected)
     for name, (_, mode, gid) in FILES.items():
         path = root / name
         checked_path(path, mode, gid)
@@ -157,6 +164,141 @@ def initialize(root, origin, timezone, fresh_data, sealed_data=lambda: None, tru
         os.close(fd)
 
 
+ROTATION_APPROVAL = "offline-rotate-v1"
+TLS_NAMES = {"chain": "tls/rconfig_https_chain", "key": "tls/rconfig_https_key"}
+BASE_STATE = {"lock", "attempt", "sealed.json"}
+JOURNAL = "tls-rotation.json"
+
+
+def checked_stage(path, mode):
+    # A crash can leave a zero-length or partially written stage, never a link.
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0
+            and info.st_nlink == 1 and 0 <= info.st_size <= 16384
+            and stat.S_IMODE(info.st_mode) in (0o600, mode)
+            and path.resolve(strict=True) == path)
+
+
+def replace_sealed(path, stage, content, mode):
+    if stage.exists() or stage.is_symlink():
+        checked_stage(stage, mode)
+        stage.unlink()
+    write_exclusive(stage, content, mode, (0, 0))
+    os.replace(stage, path)
+    sync_directory(path.parent)
+
+
+def validate_tls_seal(seal, origin, timezone, bind):
+    require(isinstance(seal, dict) and set(seal) ==
+            {"version", "origin", "timezone", "files", "trusted_tls"})
+    require(seal["version"] == 1 and seal["origin"] == origin and seal["timezone"] == timezone)
+    files, meta = seal["files"], seal["trusted_tls"]
+    require(isinstance(files, dict) and set(files) == set(FILES)
+            and isinstance(meta, dict) and set(meta) == {"bind", "chain", "key", "ca"}
+            and meta["bind"] == bind)
+    require(all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in [*files.values(), meta["chain"], meta["key"], meta["ca"]]))
+    require(all(files[name] == meta[k] for k, name in TLS_NAMES.items()))
+
+
+def renewal_seal(old, trusted):
+    new = {**old, "files": dict(old["files"]), "trusted_tls": trusted["seal"]}
+    for kind, name in TLS_NAMES.items():
+        digest = hashlib.sha256(trusted[kind].encode("ascii")).hexdigest()
+        require(digest == trusted["seal"][kind])
+        new["files"][name] = digest
+    return new
+
+
+def rotate_tls(root, origin, timezone, trusted, installed_data, apply=False):
+    """Only for an existing offline trusted-TLS project with no serving app.
+
+    The canonical seal is replaced last. Normal initialization refuses while a
+    journal exists, and only the identical verified target can resume it.
+    """
+    require(os.geteuid() == 0 and trusted is not None)
+    validate_origin(origin)
+    validate_timezone(timezone)
+    state = root / "state"
+    checked_path(state, 0o700, 0, True)
+    lock = state / "lock"
+    fd = os.open(lock, os.O_NOFOLLOW | os.O_RDWR | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current, opened = lock.lstat(), os.fstat(fd)
+        require(stat.S_ISREG(opened.st_mode) and opened.st_uid == opened.st_gid == 0
+                and stat.S_IMODE(opened.st_mode) == 0o600 and opened.st_nlink == 1
+                and opened.st_size == 0
+                and (current.st_dev, current.st_ino) == (opened.st_dev, opened.st_ino))
+        entries = {p.name for p in state.iterdir()}
+        require(BASE_STATE <= entries <= BASE_STATE | {JOURNAL, ".rotate-journal", ".rotate-seal"})
+        checked_path(state / "attempt", 0o400, 0)
+        checked_path(state / "sealed.json", 0o400, 0)
+        require((state / "attempt").read_text() == "portable-init-v1\n")
+        current_seal = json.loads((state / "sealed.json").read_text())
+        bind = trusted["seal"]["bind"]
+        validate_tls_seal(current_seal, origin, timezone, bind)
+        if JOURNAL in entries:
+            require(".rotate-journal" not in entries)
+            checked_path(state / JOURNAL, 0o400, 0)
+            journal = json.loads((state / JOURNAL).read_text())
+            require(isinstance(journal, dict) and set(journal) == {"old", "new"})
+            old, new = journal["old"], journal["new"]
+            validate_tls_seal(old, origin, timezone, bind)
+            validate_tls_seal(new, origin, timezone, bind)
+            require(old != new and renewal_seal(old, trusted) == new
+                    and current_seal in (old, new))
+            actual = signature(root, rotation=True)
+            require(all(actual[name] in (old["files"][name], new["files"][name])
+                        for name in FILES))
+            if current_seal == new:
+                require(actual == new["files"])
+            if ".rotate-seal" in entries:
+                checked_stage(state / ".rotate-seal", 0o400)
+            result = "resume"
+        else:
+            require(".rotate-seal" not in entries)
+            if ".rotate-journal" in entries:
+                checked_stage(state / ".rotate-journal", 0o400)
+            old = current_seal
+            require(signature(root) == old["files"])
+            new = renewal_seal(old, trusted)
+            validate_tls_seal(new, origin, timezone, bind)
+            result = "existing" if old == new else "ready"
+        installed_data()
+        if not apply:
+            return result
+        if result == "existing":
+            # A pre-journal interruption cannot have changed canonical files.
+            if ".rotate-journal" in entries:
+                (state / ".rotate-journal").unlink()
+                sync_directory(state)
+            return result
+        if result == "ready":
+            replace_sealed(state / JOURNAL, state / ".rotate-journal",
+                           json.dumps({"old": old, "new": new}, sort_keys=True) + "\n", 0o400)
+        # Ensure a recovered journal is durable before modifying either file.
+        sync_directory(state)
+        for kind, name in TLS_NAMES.items():
+            path = root / name
+            stage = path.parent / (".rotate-" + kind)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != new["files"][name]:
+                replace_sealed(path, stage, trusted[kind], FILES[name][1])
+            elif stage.exists() or stage.is_symlink():
+                checked_stage(stage, FILES[name][1])
+                stage.unlink()
+                sync_directory(stage.parent)
+        require(signature(root) == new["files"])
+        replace_sealed(state / "sealed.json", state / ".rotate-seal",
+                       json.dumps(new, sort_keys=True) + "\n", 0o400)
+        require(json.loads((state / "sealed.json").read_text()) == new)
+        (state / JOURNAL).unlink()
+        sync_directory(state)
+        return "rotated"
+    finally:
+        os.close(fd)
+
+
 def require_installed_data(root):
     # A sealed config is never a license to reseed after losing data volumes.
     # An interrupted initial bootstrap instead needs explicit recovery.
@@ -212,10 +354,22 @@ def main():
             require(not any((ROOT / "db-data").iterdir()) and not any((ROOT / "redis-data").iterdir()))
             actual = inventory(ROOT / "storage")
             require(not actual or actual == inventory(Path("/usr/local/share/rconfig/storage-skeleton")))
-        result = initialize(ROOT, origin, os.environ.get("RCONFIG_TIMEZONE", "UTC"), fresh_data,
-                            lambda: require_installed_data(ROOT), trusted=trusted)
-        print("PORTABLE_INIT=" + result.upper())
-    except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        args = sys.argv[1:]
+        timezone = os.environ.get("RCONFIG_TIMEZONE", "UTC")
+        rotation_approval = os.environ.get("RCONFIG_PORTABLE_TLS_ROTATION_APPROVAL")
+        if args:
+            require(args in (["--check-tls-rotation"], ["--rotate-tls"]) and trusted is not None)
+            apply = args == ["--rotate-tls"]
+            require(rotation_approval == (ROTATION_APPROVAL if apply else None))
+            result = rotate_tls(ROOT, origin, timezone, trusted,
+                                lambda: require_installed_data(ROOT), apply=apply)
+            print("PORTABLE_TLS_ROTATION=" + result.upper())
+        else:
+            require(rotation_approval is None)
+            result = initialize(ROOT, origin, timezone, fresh_data,
+                                lambda: require_installed_data(ROOT), trusted=trusted)
+            print("PORTABLE_INIT=" + result.upper())
+    except (Refused, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         print("PORTABLE_INIT=REFUSED; preserve configuration and review recovery", file=sys.stderr)
         return 1
     return 0

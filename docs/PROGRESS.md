@@ -5,7 +5,13 @@
 **Checkpoint:** 2026-12-25  
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #451 merged after 5/5 workflows and 11/11 jobs PASS, including real trusted HTTPS authentication and all portable profiles with bind-backed storage. Issue #452 proposes explicit Managed SFTP network ingress. Release gate #424 remains open for hosted ingress acceptance, certificate lifecycle, unified onboarding, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
+**Current gate:** PR #453 merged after 6/6 workflows and 12/12 jobs PASS, including real Managed non-loopback ingress/refusals and receipt with all portable profiles. Issue #454 proposes explicit offline trusted certificate renewal. Release gate #424 remains open for hosted renewal acceptance, unified onboarding, independent end-to-end/restore, real provider acceptance, licensing/dependency review and G1–G6 approval.
+
+
+## 2026-12-25 — Managed network ingress accepted; trusted TLS renewal candidate (#454)
+
+- PR #453 exact head `d85317c4047656844d53e5e9b28224dba798369a`: **6/6 workflows, 12/12 jobs PASS**. Fast job 160308925313: `PORTABLE_MANAGED_INGRESS_COMPOSE_HASHES=PASS`; runtime job 160309074080: actual non-loopback SFTP ingress and refusals, real receipt/recreation/profiles, bind storage preservation and trusted TLS all profiles PASS. PHP 2451 passed / 12 skipped, supplemental 5 passed; Vitest 521/521. Squash merge `2c96a6d4de5cfee722f939bf867ce8a96bc314c3`, all nine changed blobs verified, tree `cc7d202c9ffc40f1ee4259224eb8a780caf7c6f9`.
+- Issue #454: explicit offline same-endpoint trusted TLS renewal with read-only input/installed-state checks, explicit per-command approval, durable digest journal and atomic serving-file replacements, seal updated last. No ordinary reinitialization repair, no host changes, no lab conversion; operator must verify app stopped and no consumers, no Docker socket mounted. Local portable tests 65 passed / 10 root-dependent skips; five TLS tests PASS in disposable single-ID user namespace (GID 33 mapped to GID 0 in a separate test copy). Exact real-root tests and actual HTTPS session preservation/renewed wire certificate/unchanged other services must pass hosted CI. No VM or production changes.
 
 ## 2026-12-25 — Trusted HTTPS accepted; Managed network ingress candidate (#452)
 
