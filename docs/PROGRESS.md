@@ -5,9 +5,15 @@
 **Checkpoint:** 2026-12-26
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #459 merged at exact tested `becffae55979752b1c199dad9e9b748ffc56c4c6`; five-image portable RC3 passed hosted named/bind acceptance and independent VM installation, all three backup modes, synthetic notification worker, idempotent commissioning, full service recreation and cold restore. Release gate #424 remains open for simplified production handoff, licensing/dependency review, actual authorized provider acceptance, and explicit G1–G6 approval. No production deployment or release publication.
+**Current gate:** PR #459 merged at exact tested `becffae55979752b1c199dad9e9b748ffc56c4c6`; five-image portable RC3 passed hosted named/bind acceptance and independent VM installation, all three backup modes, synthetic notification worker, idempotent commissioning, full service recreation and cold restore. PR #462 merged at `0ef27e2c905303f0899fb3405aa55b1d7d98bdfc` after 19/19 hosted jobs, including the streamlined wizard inline plan and both portable profiles. Release gate #424 remains open for licensing/dependency and image/source review (#463), actual authorized provider acceptance, and explicit G1–G6 approval. No production deployment or release publication.
 
 
+
+## 2026-12-26 — Streamlined onboarding accepted; G1 source and dependency review (#463)
+
+- PR #462 exact head `4d8c3e06f444976dc88806aa7852c498fdc72e39`: **9/9 workflows, 19/19 jobs PASS**. [Runtime job 160731551962](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51985451950/job/160731551962) emitted `PORTABLE_INLINE_PLAN_AND_FILE_REPEAT=PASS` twice and `PORTABLE_OFFLINE_BUNDLE_BOTH_PROFILES=PASS`. 14 focused setup tests PASS; Vitest 70 files / wizard 5 tests; PHP 2451 passed / 12 skipped plus 5 supplemental. Merge `0ef27e2c905303f0899fb3405aa55b1d7d98bdfc` exact tested tree `43abaf619990a1b5fbd5885e6e5377b03cba2938`.
+- G1 audit found npm install summary of 22 vulnerabilities (2 low, 8 moderate, 11 high, 1 critical) in the successful [Vitest job](https://github.com/pienzo/rconfig-v8-custom/actions/runs/51985451922/job/160731354817); not release clearance. Native locked npm/Composer full and non-dev audits plus hash-pinned Managed SFTP Python audit proposed; findings and tool failures refuse, no auto-fixes, ignore lists or app installs. Local YAML and nine Bash-step syntax checks passed, synthetic Python exact 15-entry coverage accepted; missing/empty/skipped reports refused. Hosted detailed audit pending.
+- [G1 evidence and remaining checklist](RELEASE_G1.md): exact upstream Core 8.3.6 GPLv3 license file and MIT root manifest discrepancy predate Custom; both unchanged. Package counts and alternative Nette licenses verified; actual final image inventories, advisory disposition, corresponding-source/notice review and provider acceptance remain open. No tag, production deployment, or release publication.
 
 ## 2026-12-26 — RC3 acceptance recorded; remove manual plan transfer (#461)
 

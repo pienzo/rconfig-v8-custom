@@ -1,0 +1,131 @@
+name: Release locked dependency audit
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-dependency-audit.yml'
+      - 'composer.json'
+      - 'composer.lock'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tools/f02/portable/requirements.amd64-py312.txt'
+      - 'docs/RELEASE_G1.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-dependency-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+# Public package names/versions only. No project dependency installation,
+# application boot, credentials, Docker access, auto-fixes or publication.
+# Advisory findings and scan errors both fail the job. The reports remain in
+# the job logs; a green scan does not establish image or license compliance.
+jobs:
+  npm:
+    name: npm locked audit (all and omit-dev)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        id: node
+        with:
+          node-version: '22'
+      - name: Record tool and full locked graph
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          sha256sum package.json package-lock.json
+          npm audit --package-lock-only --ignore-scripts --include=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json
+      - name: Separately audit non-dev declarations
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          npm audit --package-lock-only --ignore-scripts --omit=dev --include=optional --include=peer --audit-level=low --registry=https://registry.npmjs.org --json
+      - name: Assert manifests unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- package.json package-lock.json
+
+  composer:
+    name: Composer locked audit (all and no-dev)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc
+        id: php
+        with:
+          php-version: '8.4'
+          coverage: none
+      - name: Record tool and audit full locked graph
+        run: |
+          set -euo pipefail
+          composer --no-plugins --no-scripts --version
+          sha256sum composer.json composer.lock
+          composer --no-plugins --no-scripts audit --locked --format=json --abandoned=fail
+      - name: Separately audit runtime dependencies
+        if: ${{ !cancelled() && steps.php.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          composer --no-plugins --no-scripts audit --locked --no-dev --format=json --abandoned=fail
+      - name: Assert manifests unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- composer.json composer.lock
+
+  python:
+    name: Python hash-pinned Managed SFTP audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install pinned audit tool in disposable environment
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rconfig-dep-audit"
+          "$RUNNER_TEMP/rconfig-dep-audit/bin/python" -m pip install --no-input --disable-pip-version-check 'pip-audit==2.10.1'
+      - name: Audit exact locked versions without resolving or installing project packages
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/rconfig-dep-audit/bin/python"
+          lock=tools/f02/portable/requirements.amd64-py312.txt
+          report="$RUNNER_TEMP/rconfig-pip-audit.json"
+          "$tool" -m pip_audit --version
+          sha256sum "$lock"
+          status=0
+          "$tool" -m pip_audit --require-hashes --disable-pip --progress-spinner off -r "$lock" --format json > "$report" || status=$?
+          cat "$report"
+          # A partial report or a skipped package is not an accepted scan.
+          python3 - "$lock" "$report" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          normalize = lambda name: re.sub(r"[-_.]+", "-", name).lower()
+          expected = set()
+          for line in Path(sys.argv[1]).read_text().splitlines():
+              if not line.strip() or line.lstrip().startswith("#"):
+                  continue
+              match = re.fullmatch(r"([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^ ]+) --hash=sha256:[0-9a-f]{64}", line)
+              if not match:
+                  raise SystemExit("Unrecognized locked requirement")
+              expected.add((normalize(match[1]), match[2]))
+          report = json.loads(Path(sys.argv[2]).read_text())
+          dependencies = report["dependencies"]
+          if not expected or any("skip_reason" in item or "vulns" not in item for item in dependencies):
+              raise SystemExit("Incomplete Python advisory report")
+          actual = {(normalize(item["name"]), item["version"]) for item in dependencies}
+          if actual != expected:
+              raise SystemExit("Python advisory report does not cover the exact lock")
+          print(f"PYTHON_AUDIT_COVERAGE={len(actual)}")
+          PY
+          exit "$status"
+      - name: Assert requirements unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- tools/f02/portable/requirements.amd64-py312.txt
