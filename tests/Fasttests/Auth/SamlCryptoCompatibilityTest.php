@@ -31,7 +31,7 @@ test('signed synthetic saml assertions reject altered data and unrelated certifi
         expect(openssl_x509_export($cert, $pem))->toBeTrue();
         expect(openssl_pkey_export($key, $private))->toBeTrue();
 
-        return [$private, (new X509Certificate())->loadPem($pem)];
+        return [$private, (new X509Certificate)->loadPem($pem)];
     };
     $verify = function (string $xml, X509Certificate $cert): bool {
         $document = new DOMDocument;

@@ -1,6 +1,7 @@
 <?php
 
 use App\Services\SocialAuth\SocialAuthHandler;
+use Illuminate\Http\Request;
 use Laravel\Socialite\Facades\Socialite;
 
 /**
@@ -85,7 +86,7 @@ test('oauth callback resolves the same configured redirect before reading the pr
 
         return $driver;
     });
-    $request = Illuminate\Http\Request::create('/auth/callback/' . $provider, 'GET', ['code' => 'synthetic-code']);
+    $request = Request::create('/auth/callback/' . $provider, 'GET', ['code' => 'synthetic-code']);
 
     expect(SocialAuthHandler::checkErrors($request, $provider))->toBe($syntheticUser);
 })->with(['google', 'microsoft', 'okta']);
