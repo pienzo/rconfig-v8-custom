@@ -7,8 +7,8 @@ namespace App\Http\Controllers\Connections\SSH;
 // use App\Http\use App\Services\Connections\Params\DeviceParams;\SSH\Quit;
 
 use App\Models\DeviceCredentials;
-use phpseclib4\Crypt\PublicKeyLoader;
-use phpseclib4\Net\SSH2;
+use phpseclib3\Crypt\PublicKeyLoader;
+use phpseclib3\Net\SSH2;
 
 class Login
 {

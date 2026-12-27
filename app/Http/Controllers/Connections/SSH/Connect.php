@@ -8,7 +8,7 @@ use App\Exceptions\DeviceTargetRefusedException;
 use App\Notifications\DBDeviceConnectionFailureNotification;
 use App\Services\Device\DeviceTargetGuard;
 use App\Traits\NotificationDispatcher;
-use phpseclib4\Net\SSH2;
+use phpseclib3\Net\SSH2;
 
 class Connect
 {

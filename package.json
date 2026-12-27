@@ -13,6 +13,16 @@
         "ajv": "^8.18.0",
         "eslint": {
             "ajv": "^6.12.6"
+        },
+        "monaco-editor": {
+            "dompurify": "3.5.2"
+        },
+        "js-beautify": {
+            "glob": "15.0.15",
+            "editorconfig": "4.0.3"
+        },
+        "stylus": {
+            "glob": "15.0.15"
         }
     },
     "devDependencies": {
@@ -33,7 +43,6 @@
         "rollup-plugin-visualizer": "^7.0.1",
         "sass": "^1.89.0",
         "sass-loader": "^17.0.0",
-        "shadcn-vue": "^2.1.0",
         "tailwindcss": "^4.2.2",
         "tailwindcss-animate": "^1.0.7",
         "typescript": "^6.0.3",

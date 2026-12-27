@@ -7,6 +7,7 @@ use App\Services\SocialAuth\GoogleAuth;
 use App\Services\SocialAuth\MicrosoftAuth;
 use App\Services\SocialAuth\OktaAuth;
 use App\Services\SocialAuth\Saml2Auth;
+use App\Services\SocialAuth\SocialAuthHandler;
 use App\Services\UserLog\UserLogActivity;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -25,6 +26,8 @@ class SocialiteController
             return redirect()->to('/login')
                 ->with('message', 'The socialite provider is not supported yet, or is blank.');
         }
+
+        SocialAuthHandler::normalizeOAuthRedirect($provider);
 
         return Socialite::driver($provider)->redirect();
     }

@@ -1,5 +1,7 @@
 <?php
 
+use App\Services\SocialAuth\SocialAuthHandler;
+use Illuminate\Http\Request;
 use Laravel\Socialite\Facades\Socialite;
 
 /**
@@ -32,3 +34,59 @@ test('unsupported sso provider redirects to login without building a driver', fu
 
     $this->get('/auth/redirect/github')->assertRedirect('/login');
 });
+
+test('relative oauth redirects use configured app url and not the request origin', function (string $provider) {
+    config([
+        'app.url' => 'https://rconfig.example.test/base/',
+        'services.' . $provider . '.redirect' => '/auth/callback/' . $provider,
+    ]);
+    app('url')->forceRootUrl('https://untrusted.example.test');
+
+    $driver = Mockery::mock();
+    $driver->shouldReceive('redirect')->once()->andReturn(redirect()->away('https://idp.example.test/login'));
+    Socialite::shouldReceive('driver')->once()->with($provider)->andReturnUsing(function () use ($provider, $driver) {
+        expect(config('services.' . $provider . '.redirect'))->toBe('https://rconfig.example.test/base/auth/callback/' . $provider);
+
+        return $driver;
+    });
+
+    $this->get("/auth/redirect/{$provider}")->assertRedirect('https://idp.example.test/login');
+})->with(['google', 'microsoft', 'okta']);
+
+test('relative oauth redirects refuse an invalid configured app url', function (string $appUrl) {
+    config(['app.url' => $appUrl, 'services.google.redirect' => '/auth/callback/google']);
+    expect(fn () => SocialAuthHandler::normalizeOAuthRedirect('google'))->toThrow(InvalidArgumentException::class);
+})->with(['not-a-url', 'ftp://rconfig.example.test']);
+
+test('absolute oauth redirect and non oauth configuration remain unchanged', function () {
+    config([
+        'services.google.redirect' => 'https://rconfig.example.test/callback',
+        'services.saml2.redirect' => '/local-saml',
+        'services.okta.redirect' => null,
+    ]);
+    SocialAuthHandler::normalizeOAuthRedirect('google');
+    SocialAuthHandler::normalizeOAuthRedirect('saml2');
+    SocialAuthHandler::normalizeOAuthRedirect('okta');
+
+    expect(config('services.google.redirect'))->toBe('https://rconfig.example.test/callback')
+        ->and(config('services.saml2.redirect'))->toBe('/local-saml')
+        ->and(config('services.okta.redirect'))->toBeNull();
+});
+
+test('oauth callback resolves the same configured redirect before reading the provider user', function (string $provider) {
+    config([
+        'app.url' => 'https://rconfig.example.test',
+        'services.' . $provider . '.redirect' => '/auth/callback/' . $provider,
+    ]);
+    $syntheticUser = new stdClass;
+    $driver = Mockery::mock();
+    $driver->shouldReceive('user')->once()->andReturn($syntheticUser);
+    Socialite::shouldReceive('driver')->once()->with($provider)->andReturnUsing(function () use ($provider, $driver) {
+        expect(config('services.' . $provider . '.redirect'))->toBe('https://rconfig.example.test/auth/callback/' . $provider);
+
+        return $driver;
+    });
+    $request = Request::create('/auth/callback/' . $provider, 'GET', ['code' => 'synthetic-code']);
+
+    expect(SocialAuthHandler::checkErrors($request, $provider))->toBe($syntheticUser);
+})->with(['google', 'microsoft', 'okta']);

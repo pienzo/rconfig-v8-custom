@@ -5,9 +5,15 @@
 **Checkpoint:** 2026-12-26
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** PR #459 merged at exact tested `becffae55979752b1c199dad9e9b748ffc56c4c6`; five-image portable RC3 passed hosted named/bind acceptance and independent VM installation, all three backup modes, synthetic notification worker, idempotent commissioning, full service recreation and cold restore. Release gate #424 remains open for simplified production handoff, licensing/dependency review, actual authorized provider acceptance, and explicit G1–G6 approval. No production deployment or release publication.
+**Current gate:** Core 8.3.10 integrated via #466 at `b5a94fa40438eaf23eb80eaeeec3714cca376a06` (17/17 hosted checks; exact tested tree). Frozen five-image RC3 (`becffae55979752b1c199dad9e9b748ffc56c4c6`) passed independent installation, all three backup modes, synthetic notification worker, idempotent commissioning, recreation and cold restore; #462 streamlined wizard accepted. #464 remains open: verified frontend audit green, candidate native patched Composer dependencies now proposed for combined CI. Release gate #424 remains open for G1 licensing/dependency/image/source review, authorized provider acceptance, final runtime acceptance and explicit G1–G6 approval. No production deployment or release publication.
 
 
+
+## 2026-12-26 — Core 8.3.10 integrated; targeted G1 remediation candidate (#463, #465)
+
+- #466 exact head `448277c788db02a8c4f5d517aacd146f470a79c2` passed **8/8 workflows, 17/17 jobs**. 172 GitHub changes (136 renames = 308 paths), verified two-parent Core ancestry. Merge `b5a94fa40438eaf23eb80eaeeec3714cca376a06`; GitHub compare reports zero file differences vs tested head. No VM or production change.
+- #464 frontend-only head `2b36e177cd9083331bc9938692d8d521e2398f3b` passed **18/19 jobs**: npm full/omit-dev, Python, all functional CI. Original Composer audit failed as expected; no policy waiver. G1 source and licence checklist in [RELEASE_G1.md](RELEASE_G1.md) preserves documented upstream GPLv3/MIT discrepancy and requires exact final image inventories and corresponding-source/notice review.
+- Native Composer diagnostic [52018024866](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52018024866) passed full/runtime audits with zero findings, install, SAML/RSA signing and rejection of changed data/wrong cert, SSH and ANSI API compatibility, and native ASN.1 API. Chosen proposed graph uses official phpseclib 3.0.60 and Socialite v5.30.0 (temporary pinned compatible release); newer Socialite requires v4 while current LightSAML/XMLSecLibs require v3; official v4 compatibility shim missing ASN.1 methods is not promoted. Core SSH imports adapted to native v3; configured-origin OAuth callback normalization retains newer Socialite behaviour. Permanent tests added. Exact combined normal CI and authorized provider acceptance still required. #464 **not merged**; G1 remains open.
 
 ## 2026-12-26 — Core 8.3.10 security integration candidate (#465)
 

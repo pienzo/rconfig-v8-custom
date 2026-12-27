@@ -2,8 +2,8 @@
 
 namespace App\Http\Controllers\Connections\SSH;
 
-use phpseclib4\File\ANSI;
-use phpseclib4\Net\SSH2;
+use phpseclib3\File\ANSI;
+use phpseclib3\Net\SSH2;
 
 class SendCommand
 {
