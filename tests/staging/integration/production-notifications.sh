@@ -5,8 +5,8 @@ trap 'printf "PRODUCTION_NOTIFICATION_TEST_FAILED line=%s\n" "$LINENO" >&2' ERR
 test "$GITHUB_ACTIONS" = true
 test "$RUNNER_ENVIRONMENT" = github-hosted
 test "$RCONFIG_APP_IMAGE" = rconfig-custom-ci:production-bootstrap
-case "$RCONFIG_DB_IMAGE" in mariadb:10.11|mariadb:10.11.20-noble) ;; *) exit 1 ;; esac
-case "$RCONFIG_REDIS_IMAGE" in redis:7-alpine|redis:7.4.12-alpine3.22) ;; *) exit 1 ;; esac
+case "$RCONFIG_DB_IMAGE" in mariadb:10.11|mariadb:10.11.20-noble|rconfig-custom-ci:production-db-hardened) ;; *) exit 1 ;; esac
+case "$RCONFIG_REDIS_IMAGE" in redis:7-alpine|redis:7.4.12-alpine3.22|rconfig-custom-ci:production-redis-hardened) ;; *) exit 1 ;; esac
 dc() {
     sudo env RCONFIG_APP_IMAGE="$RCONFIG_APP_IMAGE" RCONFIG_DB_IMAGE="$RCONFIG_DB_IMAGE" \
         RCONFIG_REDIS_IMAGE="$RCONFIG_REDIS_IMAGE" RCONFIG_HTTPS_BIND_IP=127.0.0.1 \

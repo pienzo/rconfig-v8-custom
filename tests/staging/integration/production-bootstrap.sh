@@ -4,8 +4,8 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${RCONFIG_APP_IMAGE:-}" = rconfig-custom-ci:production-bootstrap
-case "${RCONFIG_DB_IMAGE:-}" in mariadb:10.11|mariadb:10.11.20-noble) ;; *) exit 1 ;; esac
-case "${RCONFIG_REDIS_IMAGE:-}" in redis:7-alpine|redis:7.4.12-alpine3.22) ;; *) exit 1 ;; esac
+case "${RCONFIG_DB_IMAGE:-}" in mariadb:10.11|mariadb:10.11.20-noble|rconfig-custom-ci:production-db-hardened) ;; *) exit 1 ;; esac
+case "${RCONFIG_REDIS_IMAGE:-}" in redis:7-alpine|redis:7.4.12-alpine3.22|rconfig-custom-ci:production-redis-hardened) ;; *) exit 1 ;; esac
 test -z "$(docker ps -aq --filter label=com.docker.compose.project=rconfig-v8-custom)"
 if docker network inspect rconfig-v8-custom_backend >/dev/null 2>&1; then
     echo "Unexpected existing candidate network" >&2
@@ -47,8 +47,22 @@ sudo /usr/bin/python3 -B docker/production/provision.py --check \
 sudo /usr/bin/python3 -B docker/production/provision.py --create \
     --app-url https://rconfig.example.invalid:18443 --timezone Europe/Rome
 test "$(sudo cat /etc/rconfig-v8-custom/provisioned-v1)" = production-config-v1
-docker pull "$RCONFIG_DB_IMAGE"
-docker pull "$RCONFIG_REDIS_IMAGE"
+# The two exact local hardened images are built on this disposable runner.
+# Require their source/role labels rather than pulling from a registry.
+case "$RCONFIG_DB_IMAGE" in
+    rconfig-custom-ci:production-db-hardened)
+        test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_DB_IMAGE")" = "$GITHUB_SHA"
+        test "$(docker image inspect -f '{{index .Config.Labels "org.rconfig.custom.infrastructure-role"}}' "$RCONFIG_DB_IMAGE")" = db
+        ;;
+    *) docker pull "$RCONFIG_DB_IMAGE" ;;
+esac
+case "$RCONFIG_REDIS_IMAGE" in
+    rconfig-custom-ci:production-redis-hardened)
+        test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_REDIS_IMAGE")" = "$GITHUB_SHA"
+        test "$(docker image inspect -f '{{index .Config.Labels "org.rconfig.custom.infrastructure-role"}}' "$RCONFIG_REDIS_IMAGE")" = redis
+        ;;
+    *) docker pull "$RCONFIG_REDIS_IMAGE" ;;
+esac
 # Reuse this exact source-built image and local database/Redis images. The
 # archive is disposable and stays on this runner (no upload or publication).
 bundle_path="$RUNNER_TEMP/rconfig-offline-candidate"
