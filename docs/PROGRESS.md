@@ -2,12 +2,17 @@
 
 **Cross-chat handoff and full roadmap:** [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) (verified history, all phases, blockers, next steps). See [issue #23](https://github.com/pienzo/rconfig-v8-custom/issues/23) for documentation tracking.
 
-**Checkpoint:** 2026-12-26
+**Checkpoint:** 2026-12-27
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** Core 8.3.10 integrated via #466 at `b5a94fa40438eaf23eb80eaeeec3714cca376a06` (17/17 hosted checks; exact tested tree). Frozen five-image RC3 (`becffae55979752b1c199dad9e9b748ffc56c4c6`) passed independent installation, all three backup modes, synthetic notification worker, idempotent commissioning, recreation and cold restore; #462 streamlined wizard accepted. #464 remains open: verified frontend audit green, candidate native patched Composer dependencies now proposed for combined CI. Release gate #424 remains open for G1 licensing/dependency/image/source review, authorized provider acceptance, final runtime acceptance and explicit G1–G6 approval. No production deployment or release publication.
+**Current gate:** Core 8.3.10, verified G1 locked dependency remediation (#464) and template editor fix (#468) integrated on `custom` at `e35eaa0a74249cea559322810ab6886bd0370d5a` (tree `dfd8bf2c714d56bfad37e7ab4268d6903ccc28e3`). Frozen five-image RC3 (`becffae55979752b1c199dad9e9b748ffc56c4c6`) remains the prior independent VM evidence only. #462 simplified wizard accepted; #469 prepares exact candidate image inventory and vulnerability evidence for RC4. Release gate #424 remains open for image/source/notice review, actual authorized provider acceptance, final runtime acceptance and explicit G1–G6 approval. No production deployment or release publication.
 
 
+## 2026-12-27 — Locked audits and template GUI accepted; actual image evidence (#469)
+
+- #464 exact head `8a8873e8c7f248dbfba5589830c290ee559c2d33`: **19/19 jobs** passed, including full/runtime Composer (zero advisories/abandoned), full/omit-dev npm (zero findings), hash-pinned Python (15/15 covered, zero known findings). Native phpseclib 3.x cryptography and temporary Socialite compatibility selection retained. PHP CI 2536 tests passed, 12363 assertions, 12 skipped; additional 5 passed/19 assertions. Merged `f7bbcfd5b60003ab536cb007796054d93531ea25`, identical tested tree `62c330a8a995ade940e6504ba1e9f16460ed0360`.
+- #468 exact head `594c09d2f8f34c614e97294cd6433bb9df6936e5`: **15/15 jobs** passed. [Chromium](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52033953765/job/160886810184) passed twelve New/Edit Template cases across six themes, 84 contrast checks (minimum 6.265:1), distinct shells and zero page errors. Retargeted after #464; computed merge tree and final custom tree matched tested head. Merge `e35eaa0a74249cea559322810ab6886bd0370d5a`; #467 closed. Synthetic read-only data, no actual provider send or template save.
+- #469 release-builder-only image evidence collector: verify portable bundle fingerprint and exact local IDs, single-image Docker-save config digest and scanner binary hash; collect Trivy JSON inventories/licenses/advisories against one fresh DB snapshot. No container starts, host settings or customer prerequisites. Local tests synthetic; hosted CI pending, real scan on actual RC4 bundle required. G1 is still OPEN: image findings, source/licence notices and authorized provider acceptance unresolved. No release approval or publication.
 
 ## 2026-12-26 — Core 8.3.10 integrated; targeted G1 remediation candidate (#463, #465)
 

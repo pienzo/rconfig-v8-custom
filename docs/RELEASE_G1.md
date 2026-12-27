@@ -120,3 +120,78 @@ Composer remediation remains deliberately unmerged: [run 52008106991](https://gi
 Core 8.3.10 #466 passed all 17 hosted jobs and was merged at `b5a94fa40438eaf23eb80eaeeec3714cca376a06`; comparison to the exact tested head `448277c788db02a8c4f5d517aacd146f470a79c2` found no changed files. #464 frontend candidate `2b36e177cd9083331bc9938692d8d521e2398f3b` passed 18/19 hosted jobs; sole remaining failure was the original Composer graph, not npm or functional regressions.
 
 Official phpseclib 3.0.60 is available (patched native 3.x, source `569e9eb99acf2dc7240bfbabdae237ea8e60d5b5`). [Diagnostic 52017671375](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52017671375) showed that retaining Laravel Socialite ^5.31 requires phpseclib 4 and therefore cannot coexist with native 3. [Diagnostic 52018024866](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52018024866) resolved native phpseclib 3.0.60, Socialite v5.30.0, LightSAML 6.2.3 and XMLSecLibs 5.0.3; full/no-dev Composer audit both zero, real install, synthetic SAML/RSA signing and rejection of altered data/wrong certificates, SSH constructor/algorithm/ANSI API smoke, ASN.1 API all passed. Exact patch SHA-256 `2bea8ac7924168e0ad176ced5f844e2f5e4256098873385e76da4d43680b3e50`, manifest and lock independently reconstructed with matching hashes. No pretend provides, no ignored advisories, no vendor crypto patches. Temporary compatibility decision: pin Socialite v5.30.0 instead of ^5.31 and use native supported phpseclib ^3.0.60 until upstream dependencies converge on v4; five exact Core SSH/ANSI imports changed to the v3 namespace (standard API). The newer Socialite release changes relative OAuth redirects to use the configured app URL, not request origin. Preserve that behaviour explicitly for the three supported OAuth providers, both before redirect and before callback; SAML configuration is unchanged. Upstream later changes for Guzzle 8 (Core stays ^7.6) and unsupported provider integrations are not used; the temporary dependency selection still requires actual CI and authorised provider acceptance. Maintain upstream updates and revisit this pin once official compatible releases exist. Permanent regression tests exercise native ASN.1 and synthetic SAML signing/refusals plus trusted OAuth callback origin. No release approval, no deployment, no change to the G1 security audit. All checks on the combined head are mandatory.
+
+
+## 2026-12-27 — locked dependency audit accepted; actual image evidence remains open
+
+[Run 52033354376](https://github.com/pienzo/rconfig-v8-custom/actions/runs/52033354376)
+on #464 exact head `8a8873e8c7f248dbfba5589830c290ee559c2d33`
+passed all three audit jobs. Composer full and no-dev reported no advisories
+or abandoned packages; npm full and omit-dev reported an empty findings map;
+Python covered all 15 locked requirements with no known vulnerabilities.
+All 19 hosted jobs passed. Merge `f7bbcfd5b60003ab536cb007796054d93531ea25`
+has the exact tested tree `62c330a8a995ade940e6504ba1e9f16460ed0360`.
+The #468 UI repair subsequently merged at
+`e35eaa0a74249cea559322810ab6886bd0370d5a` with 15/15 checks and identical
+tested tree. All five audited manifest/lock Git blobs and LICENSE.txt are
+unchanged between those merges. Exact SHA256 recorded by the audit:
+
+| File | SHA256 |
+|---|---|
+| composer.json | `cabdc5aba0d350a96b8516ccebf37c30cd4924fe7f49da3c87dc7cba63212b48` |
+| composer.lock | `22f3a232532fc971f738b5474e552ebe329c31512e50a49f6fde9c541b8640e9` |
+| package.json | `7ee4cf9399f5d6978b65821839a4a9d836162498480b558a95e9d770b345c3fa` |
+| package-lock.json | `95b43e4bb39b22b4f5803089b353eefd3d27bcbf97534705783114145ea3facc` |
+| tools/f02/portable/requirements.amd64-py312.txt | `bc9fa8aa3bffef499b85bccd6c5eb4f2fe7183f61a5aec42be3e425d394368b5` |
+
+This closes the earlier locked-advisory failure, not the G1 distribution gate.
+The temporary native cryptography/Socialite compatibility choice remains
+subject to authorized provider tests and upstream maintenance.
+
+### Exact image evidence collector (#469)
+
+Run only on the authorized release builder/scanning environment after building
+and exporting the **new** five-image candidate. Not an installation step.
+Use an independently approved Trivy executable with its expected binary SHA256
+from trusted acquisition/verification, not a hash of an unverified download.
+No scanner package or additional host privilege is required on a customer VM.
+The collector checks the authenticated bundle checksum fingerprint, v2 manifest,
+local immutable IDs/revision/coordinator ancestry, scanner binary hash, exclusive
+output directory and free space. It saves one local image alias at a time,
+requires exactly one matching Docker archive tag and verifies the config digest
+against its exact manifest ID before scanning. No container is started, no app
+image is pulled, no Docker configuration changed and no volume is mounted.
+
+Example (release builder, paths and SHA256 values supplied by the release operator):
+
+```sh
+python3 -B tools/release/image_evidence.py \
+  --bundle "$BUNDLE" --expected-sums-sha256 "$SUMS_SHA" \
+  --destination "$EVIDENCE" --trivy "$TRIVY_BINARY" \
+  --trivy-sha256 "$TRIVY_BINARY_SHA256" --check
+# After successful read-only check, repeat with --collect instead of --check.
+```
+
+All paths must be canonical absolute paths; destination must be absent and outside
+the bundle. Collection downloads the public advisory database into a private
+temporary cache, freezes its digest/metadata for all five scans, and uses
+[Trivy image archive input](https://trivy.dev/docs/latest/guide/references/configuration/cli/trivy_image/)
+with JSON all-package and full-license inventory plus vulnerability findings at
+all severities. No ignore rules, unfixed-only filter or external dependency API
+lookups; an unexpected need for the Java advisory DB is a refusal to review,
+not permission to skip coverage. The exact executable hash and version, database
+metadata/hash, source revision/tree, bundle checksum fingerprint, reports and
+private diagnostic logs are retained with SHA256SUMS. The full database is not
+retained by this helper; its digest and metadata identify the scanned snapshot.
+Temporary image archives/cache are removed. A failed check writes nothing;
+an interrupted collection leaves a private incomplete directory for review
+(no final checksums); never overwrite it.
+
+`G1_IMAGE_EVIDENCE_COLLECTED` certifies only completion and identity of collection.
+Trivy findings, license classifications and OS package completeness beyond the
+scanner's coverage require human review. Reports may contain embedded build
+metadata, keep them private until reviewed. No real device data or credentials
+should be part of any candidate image. Review all findings and corresponding
+source/notices; no auto-fix, waiver or certification. Actual RC4 reports still
+required. See the [database options](https://trivy.dev/docs/dev/configuration/db/)
+and [JSON format](https://github.com/aquasecurity/trivy/blob/main/docs/guide/configuration/reporting.md).
