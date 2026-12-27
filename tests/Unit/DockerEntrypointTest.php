@@ -37,8 +37,15 @@ test('dockerfile snapshots the storage skeleton outside the mount point', functi
     $this->assertStringNotContainsString('cp -r /var/www/html/rconfig/storage', $dockerfile, 'cp -r does not preserve modes. The skeleton carries the 0750 config data directory and must be copied with cp -a.');
 });
 
-test('dockerfile installs git explicitly', function () {
-    expect(dockerfile())->toMatch('/^\s+git \\\\$/m', 'git is not in the apt install list, so rconfig:clone-templates depends on the base image happening to ship it.');
+test('dockerfile installs git explicitly and retains it after build dependency cleanup', function () {
+    $dockerfile = dockerfile();
+    $commands = str_replace("\\\n", ' ', $dockerfile);
+
+    $this->assertSame(1, preg_match('/^\h+runtimeDeps="([^"\r\n]+)";/m', $dockerfile, $matches));
+    $this->assertContains('git', preg_split('/\s+/', trim($matches[1])) ?: [], 'Git must be an explicit runtime dependency for rconfig:clone-templates.');
+    $this->assertMatchesRegularExpression('/\bapt-get install\b[^;\n]*\s\$runtimeDeps\b/', $commands, 'The runtime dependencies must be included in the apt install command.');
+    $this->assertStringContainsString('apt-mark manual $savedAptMark $runtimeDeps', $commands, 'Git and other runtime dependencies must survive apt autoremove.');
+    $this->assertMatchesRegularExpression('/\bfor tool in [^;\n]*\bgit\b[^;\n]*; do command -v "\$tool"/', $commands, 'The final image build must verify that Git is available.');
 });
 
 test('entrypoint seeds storage from the skeleton without clobbering', function () {
