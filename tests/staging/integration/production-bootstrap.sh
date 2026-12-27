@@ -4,8 +4,8 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${RCONFIG_APP_IMAGE:-}" = rconfig-custom-ci:production-bootstrap
-test "${RCONFIG_DB_IMAGE:-}" = mariadb:10.11
-test "${RCONFIG_REDIS_IMAGE:-}" = redis:7-alpine
+case "${RCONFIG_DB_IMAGE:-}" in mariadb:10.11|mariadb:10.11.20-noble) ;; *) exit 1 ;; esac
+case "${RCONFIG_REDIS_IMAGE:-}" in redis:7-alpine|redis:7.4.12-alpine3.22) ;; *) exit 1 ;; esac
 test -z "$(docker ps -aq --filter label=com.docker.compose.project=rconfig-v8-custom)"
 if docker network inspect rconfig-v8-custom_backend >/dev/null 2>&1; then
     echo "Unexpected existing candidate network" >&2
