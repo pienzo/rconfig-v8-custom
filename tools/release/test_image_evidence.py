@@ -27,8 +27,67 @@ def image_fixture(path, role, *, architecture="amd64", extra=False):
     return entry
 
 
-def report_for(entry):
-    return {"ArtifactType": "container_image", "Metadata": {"ImageID": entry["id"],
+def oci_fixture(path, *, indexed=True, fault=None):
+    """Model the containerd export: wrapper index, target, amd64 manifest,
+    attestation, and a Docker manifest used by archive scanners."""
+    members = {}
+
+    def blob(raw, media):
+        digest = evidence.sha256(raw)
+        name = "blobs/sha256/" + digest[7:]
+        members[name] = raw
+        return {"digest": digest, "size": len(raw), "mediaType": media}, name
+
+    def document(data, media):
+        return blob(json.dumps(data).encode(), media)
+
+    config, config_name = document({"architecture": "amd64", "os": "linux"},
+                                    "application/vnd.oci.image.config.v1+json")
+    layer, layer_name = blob(b"synthetic compressed layer", "application/vnd.oci.image.layer.v1.tar+gzip")
+    manifest, manifest_name = document({"schemaVersion": 2, "config": config, "layers": [layer]},
+                                       evidence.OCI_MANIFEST_TYPES[0])
+    target = manifest
+    if indexed:
+        attestation, _ = document({"schemaVersion": 2, "config": {}, "layers": []},
+                                  evidence.OCI_MANIFEST_TYPES[0])
+        amd64 = {"os": "linux", "architecture": "amd64"}
+        children = [{**manifest, "platform": amd64},
+                    {**attestation, "platform": {"os": "unknown", "architecture": "unknown"}}]
+        if fault == "ambiguous":
+            other, _ = document({"schemaVersion": 2, "config": config, "layers": []},
+                                evidence.OCI_MANIFEST_TYPES[0])
+            children.append({**other, "platform": amd64})
+        if fault == "wrong-platform":
+            children[0]["platform"] = {"os": "linux", "architecture": "arm64"}
+        target, _ = document({"schemaVersion": 2, "manifests": children}, evidence.OCI_INDEX_TYPES[0])
+    entry = {"id": target["digest"], "tag": evidence.bundle.alias("app", target["digest"])}
+    wrapper = {"schemaVersion": 2, "manifests": [target]}
+    if fault == "wrong-root":
+        wrapper["manifests"] = [manifest]
+    if fault == "wrong-size":
+        wrapper["manifests"] = [{**target, "size": target["size"] + 1}]
+    if fault == "tampered-manifest":
+        members[manifest_name] += b" "
+    if fault == "unbound-config":
+        _, config_name = document({"architecture": "amd64", "os": "linux", "other": True},
+                                  "application/vnd.oci.image.config.v1+json")
+    if fault == "tampered-layer":
+        members[layer_name] = b"X" * layer["size"]
+    if fault == "unbound-layer":
+        _, layer_name = blob(b"different compressed layer", "application/vnd.oci.image.layer.v1.tar+gzip")
+    members["index.json"] = json.dumps(wrapper).encode()
+    members["manifest.json"] = json.dumps([{"RepoTags": [entry["tag"]], "Config": config_name,
+                                           "Layers": [layer_name]}]).encode()
+    with tarfile.open(path, "w") as archive:
+        for name, value in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(value)
+            archive.addfile(info, io.BytesIO(value))
+    return entry, config["digest"], manifest["digest"]
+
+
+def report_for(entry, config_digest=None):
+    return {"ArtifactType": "container_image", "Metadata": {"ImageID": config_digest or entry["id"],
             "OS": {"Family": "debian", "Name": "12"}},
             "Results": [{"Class": "os-pkgs", "Packages": [{"Name": "libc6"}],
                          "Vulnerabilities": [{"Severity": "HIGH"}, {"Severity": "LOW"}]},
@@ -50,6 +109,29 @@ class ImageEvidenceTests(unittest.TestCase):
             entry = image_fixture(path, "app", extra=True)
             with self.assertRaises(evidence.bundle.Refused):
                 evidence.verify_saved_image(path, entry)
+
+    def test_oci_index_and_direct_manifest_bind_exact_config_and_layers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.tar"
+            for indexed in (True, False):
+                entry, config, manifest = oci_fixture(path, indexed=indexed)
+                self.assertNotEqual(entry["id"], config)
+                self.assertEqual(evidence.verify_saved_image(path, entry),
+                                 {"identity_kind": "oci-index" if indexed else "oci-manifest",
+                                  "config_digest": config, "manifest_digest": manifest})
+                self.assertEqual(evidence.summarize(report_for(entry, config), config)["package_entries"], 2)
+                with self.assertRaises(evidence.bundle.Refused):
+                    evidence.summarize(report_for(entry), config)
+
+    def test_oci_identity_refuses_tampering_and_ambiguous_platform(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.tar"
+            for fault in ("wrong-root", "wrong-size", "tampered-manifest", "unbound-config",
+                          "tampered-layer", "unbound-layer", "ambiguous", "wrong-platform"):
+                with self.subTest(fault=fault):
+                    entry, _, _ = oci_fixture(path, fault=fault)
+                    with self.assertRaises(evidence.bundle.Refused):
+                        evidence.verify_saved_image(path, entry)
 
     def test_report_counts_and_refusals(self):
         entry = {"id": "sha256:" + "a" * 64}
@@ -105,6 +187,7 @@ class ImageEvidenceTests(unittest.TestCase):
             inputs.mkdir()
             entries = {role: image_fixture(inputs / (role + ".tar"), role)
                        for role in evidence.bundle.PORTABLE_ROLES}
+            entries["app"], app_config, app_manifest = oci_fixture(inputs / "app.tar")
             tags = {entry["tag"]: role for role, entry in entries.items()}
             manifest = {"source_revision": "a" * 40, "source_tree": "b" * 40, "images": entries}
             args = SimpleNamespace(destination=root / "reports", trivy=scanner,
@@ -130,7 +213,8 @@ class ImageEvidenceTests(unittest.TestCase):
                     self.assertIn("--skip-db-update", command)
                     self.assertIn("--offline-scan", command)
                     self.assertIn("--license-full", command)
-                    stdout.write(json.dumps(report_for(entries[current])).encode())
+                    stdout.write(json.dumps(report_for(entries[current],
+                                                       app_config if current == "app" else None)).encode())
                 else:
                     self.fail("unexpected command")
 
@@ -139,6 +223,10 @@ class ImageEvidenceTests(unittest.TestCase):
                 summary = json.loads((args.destination / "summary.json").read_text())
                 self.assertEqual(set(summary["images"]), set(entries))
                 self.assertEqual(summary["release_approval"], "not_granted")
+                self.assertEqual(summary["collector_sha256"], evidence.bundle.digest(Path(evidence.__file__)))
+                self.assertEqual(summary["images"]["app"]["config_digest"], app_config)
+                self.assertEqual(summary["images"]["app"]["manifest_digest"], app_manifest)
+                self.assertEqual(summary["images"]["app"]["identity_kind"], "oci-index")
                 for role, info in summary["images"].items():
                     self.assertEqual(info["id"], entries[role]["id"])
                     self.assertEqual(info["report_sha256"], evidence.bundle.digest(args.destination / (role + ".json")))
