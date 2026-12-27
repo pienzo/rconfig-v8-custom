@@ -10,6 +10,7 @@ on:
       - 'package-lock.json'
       - 'tools/f02/portable/requirements.amd64-py312.txt'
       - 'docs/RELEASE_G1.md'
+      - 'tools/release/**'
 
 permissions:
   contents: read
@@ -87,6 +88,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - name: Verify image evidence identity and refusal fixtures
+        run: python3 -B -m unittest discover -s tools/release -p 'test_*.py' -v
       - name: Install pinned audit tool in disposable environment
         run: |
           set -euo pipefail
