@@ -37,8 +37,9 @@ function closeConfigViewPanel() {
 
 <template>
 	<div
-		class="w-screen h-[calc(100vh-72px)] border"
-		style="display: flex; flex-direction: column; background-color: rgb(27, 29, 33); border-radius: 16px; margin: 4px 8px 8px; max-width: calc(100% - 16px); overflow: hidden;"
+		class="w-screen h-[calc(100vh-72px)] border border-border bg-background text-foreground"
+		data-testid="content-panel"
+		style="display: flex; flex-direction: column; border-radius: 16px; margin: 4px 8px 8px; max-width: calc(100% - 16px); overflow: hidden;"
 	>
 		<transition name="fade">
 			<DeviceViewPane

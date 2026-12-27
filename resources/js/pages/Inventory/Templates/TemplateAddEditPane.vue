@@ -145,7 +145,8 @@ function setTemplateCode(code) {
 			<Button
 				size="sm"
 				variant="outline"
-				class="gap-1 border-none hover:bg-rcgray-600"
+				class="gap-1 border-none"
+				aria-label="Close template editor"
 				@click="close()"
 			>
 				<X
@@ -220,7 +221,7 @@ function setTemplateCode(code) {
 							>Imported Templates</Label>
 							<Button
 								type="close"
-								class="px-2 py-1 text-sm hover:bg-gray-700"
+								class="px-2 py-1 text-sm"
 								variant="outline"
 								@click="openImportDialog()"
 							>
@@ -298,7 +299,7 @@ function setTemplateCode(code) {
 							<Button
 								type="close"
 								variant="outline"
-								class="px-2 py-1 text-sm hover:bg-gray-700 hover:animate-pulse"
+								class="px-2 py-1 text-sm hover:animate-pulse"
 								size="sm"
 								@click="close()"
 							>
@@ -310,9 +311,9 @@ function setTemplateCode(code) {
 							<Button
 								v-if="props.editId === 0"
 								type="submit"
-								class="px-2 py-1 text-sm bg-blue-600 hover:bg-blue-700 hover:animate-pulse"
+								class="px-2 py-1 text-sm hover:animate-pulse"
 								size="sm"
-								variant="primary"
+								variant="default"
 								@click="handleSave"
 							>
 								Save
@@ -329,9 +330,9 @@ function setTemplateCode(code) {
 							<Button
 								v-else
 								type="submit"
-								class="px-2 py-1 text-sm bg-blue-600 hover:bg-blue-700 hover:animate-pulse"
+								class="px-2 py-1 text-sm hover:animate-pulse"
 								size="sm"
-								variant="primary"
+								variant="default"
 								@click="handleSave"
 							>
 								Update
@@ -354,7 +355,7 @@ function setTemplateCode(code) {
 							<Button
 								type="close"
 								variant="outline"
-								class="px-2 py-1 text-sm hover:bg-gray-700 hover:animate-pulse mr-2"
+								class="px-2 py-1 text-sm hover:animate-pulse mr-2"
 								size="sm"
 								@click="handleReformat()"
 							>
@@ -370,7 +371,7 @@ function setTemplateCode(code) {
 									<Button
 										variant="link"
 										size="sm"
-										class="text-blue-400 hover:text-blue-300 p-0"
+										class="p-0"
 									>
 										<MessageCircleQuestion class="h-3.5 w-3.5" />
 									</Button>
@@ -453,6 +454,7 @@ function setTemplateCode(code) {
 									>
 										<ToggleGroupItem
 											value="dark"
+											aria-label="Toggle editor dark mode"
 											class="px-2 py-1 rc-btn-shadow"
 											@click="toggleEditorDarkMode()"
 										>
