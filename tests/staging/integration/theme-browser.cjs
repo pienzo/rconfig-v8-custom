@@ -81,7 +81,17 @@ async function main() {
         filename_pattern: "backup_*.cfg", minimum_bytes: 1, maximum_age_seconds: null, quiet_seconds: 30,
         deadline_seconds: 3600, max_entries: 1000, max_matches: 100, max_scan_millis: 2000,
     };
+    const template = {
+        id: 990007, templateName: "THEME-FIXTURE-TEMPLATE", description: "Synthetic existing template",
+        fileName: "theme-fixture.yml", device: [],
+        code: "main:\n  name: THEME-FIXTURE-TEMPLATE\n  desc: Synthetic existing template\n",
+    };
+    const defaultTemplate = "main:\n  name: THEME-NEW-TEMPLATE\n  desc: Synthetic new template\n";
     const fixtures = new Map([
+        ["/api/templates", paginated([template])],
+        ["/api/templates/" + template.id, template],
+        ["/api/get-default-template", defaultTemplate],
+        ["/api/list-template-repo-folders", { data: [] }],
         ["/api/tasks/local-backup-presence-rules", { ...paginated([presenceRule]), activation_available: false, manual_available: false }],
         ["/api/tasks/local-backup-presence-rules/" + presenceRule.id + "/runs", { ...paginated([]), evidence_type: "metadata_presence" }],
         ["/api/devices", paginated([device])],
@@ -564,6 +574,75 @@ async function main() {
                     assert(fixtureHits.has("/api/tasks/local-backup-presence-rules/" + presenceRule.id + "/runs"));
                     console.log("THEME_LOCAL_PRESENCE_MANAGEMENT_OK " + id + " (MOCKED_READ_API_ONLY)");
                 }
+            }
+            // Exercise the real shared route shell and Monaco YAML editor
+            // via both inventory actions; fixtures are GET-only, never saves.
+            for (const [kind, name, description, path, action] of [
+                ["add", "THEME-NEW-TEMPLATE", "Synthetic new template", "/api/get-default-template", /^Save\b/],
+                ["edit", template.templateName, template.description, "/api/templates/" + template.id, /^Update\b/],
+            ]) {
+                stage = id + "-template-" + kind;
+                checkpoint = "open-template-from-inventory";
+                await page.evaluate(() => localStorage.setItem("rConfig.editordarkmode", "vs"));
+                assert((await page.goto(origin + "/templates"))?.ok());
+                await page.locator("#main-loading-container").waitFor({ state: "hidden" });
+                await expectPalette(id, mode);
+                await view.getByPlaceholder("Filter templates...").waitFor();
+                if (kind === "add") {
+                    await view.getByRole("button", { name: /^New Template/ }).click();
+                } else {
+                    await view.getByRole("button", { name: template.templateName, exact: true }).click();
+                }
+                await page.waitForURL(url => url.pathname === "/templates/view/" + (kind === "add" ? 0 : template.id));
+                const panel = page.getByTestId("content-panel");
+                const heading = panel.getByRole("heading", { name: kind === "add" ? "Add Template" : "Edit Template (" + template.id + ")", exact: true });
+                await heading.waitFor();
+                await page.waitForFunction(({ name, description }) =>
+                    document.querySelector("#templateName")?.value === name &&
+                    document.querySelector("#description")?.value === description, { name, description });
+                const editor = panel.locator("#code-editor__code-pre .monaco-editor");
+                await editor.locator(".view-lines").filter({ hasText: name }).waitFor();
+                assert(fixtureHits.has(path));
+                assert(fixtureHits.has("/api/list-template-repo-folders"));
+                // Compare actual panel paint to the current semantic colors,
+                // not just a class name or the independently-themed editor.
+                const paint = await panel.evaluate(el => {
+                    const probe = document.createElement("span");
+                    probe.className = "bg-background text-foreground";
+                    el.appendChild(probe);
+                    const actual = getComputedStyle(el), expected = getComputedStyle(probe);
+                    const result = {
+                        actual: [actual.backgroundColor, actual.color],
+                        expected: [expected.backgroundColor, expected.color],
+                    };
+                    probe.remove();
+                    return result;
+                });
+                assert.deepEqual(paint.actual, paint.expected);
+                assert.notEqual(paint.actual[0], "rgba(0, 0, 0, 0)");
+                for (const [suffix, element] of [
+                    ["heading", heading],
+                    ["name", panel.locator('label[for="templateName"]')],
+                    ["description", panel.getByText("Description", { exact: true })],
+                    ["help", panel.getByText("Template name and description will be updated from YAML after editing", { exact: true })],
+                    ["yaml", panel.getByText("YAML", { exact: true })],
+                    ["action", panel.getByRole("button", { name: action })],
+                    ["reformat", panel.getByRole("button", { name: "Reformat Code", exact: true })],
+                ]) {
+                    await requireContrast(id, "template-" + kind + "-" + suffix, element, components);
+                }
+                checkpoint = "template-independent-editor-mode";
+                await panel.locator("#code-editor__code-pre .monaco-editor.vs").waitFor();
+                await page.screenshot({ path: "/evidence/" + id + "-template-" + kind + "-light.png", animations: "disabled" });
+                await panel.getByLabel("Toggle editor dark mode", { exact: true }).click();
+                await panel.locator("#code-editor__code-pre .monaco-editor.vs-dark").waitFor();
+                await expectPalette(id, mode);
+                assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor), paint.actual[0]);
+                await page.screenshot({ path: "/evidence/" + id + "-template-" + kind + "-dark.png", animations: "disabled" });
+                await panel.getByRole("button", { name: "Close template editor", exact: true }).click();
+                await page.waitForURL(url => url.pathname === "/templates");
+                await panel.waitFor({ state: "hidden" });
+                console.log("THEME_TEMPLATE_EDITOR_OK " + id + " " + kind + " (MOCKED_READ_API_ONLY)");
             }
             stage = id + "-fixture-diff-filter";
             checkpoint = "compare-route";
