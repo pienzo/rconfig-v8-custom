@@ -6,8 +6,8 @@ trap 'printf "PRODUCTION_HTTPS_TEST_FAILED line=%s\n" "$LINENO" >&2' ERR
 test "$GITHUB_ACTIONS" = true
 test "$RUNNER_ENVIRONMENT" = github-hosted
 test "$RCONFIG_APP_IMAGE" = rconfig-custom-ci:production-bootstrap
-case "$RCONFIG_DB_IMAGE" in mariadb:10.11|mariadb:10.11.20-noble) ;; *) exit 1 ;; esac
-case "$RCONFIG_REDIS_IMAGE" in redis:7-alpine|redis:7.4.12-alpine3.22) ;; *) exit 1 ;; esac
+case "$RCONFIG_DB_IMAGE" in mariadb:10.11|mariadb:10.11.20-noble|rconfig-custom-ci:production-db-hardened) ;; *) exit 1 ;; esac
+case "$RCONFIG_REDIS_IMAGE" in redis:7-alpine|redis:7.4.12-alpine3.22|rconfig-custom-ci:production-redis-hardened) ;; *) exit 1 ;; esac
 test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"
 if docker network inspect rconfig-v8-custom_ingress >/dev/null 2>&1; then
