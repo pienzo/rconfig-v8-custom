@@ -4,7 +4,9 @@ ARG RCONFIG_APP_IMAGE
 FROM ${RCONFIG_APP_IMAGE}
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 openssl passwd \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 openssl passwd \
+    && test "$(dpkg-query -W -f='${db:Status-Status}' linux-libc-dev 2>/dev/null || true)" != installed \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o root -g root -m 0755 /opt/f02/portable /opt/f02/publisher
 COPY publisher/publish.py publisher/issue_grant.py publisher/controller.py /opt/f02/publisher/

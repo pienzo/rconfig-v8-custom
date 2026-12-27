@@ -9,7 +9,7 @@ COPY . .
 RUN npm run build && test -s public/build/manifest.json
 
 # Non-privileged, reproducibly built F02 read-only Linux helper.
-FROM debian:bookworm-slim AS f02-digest-builder
+FROM debian:trixie-slim AS f02-digest-builder
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY tools/f02/linux/f02_safe_digest.c /tmp/f02_safe_digest.c
@@ -17,37 +17,46 @@ RUN mkdir -p /opt/rconfig-f02 \
     && cc -std=c11 -O2 -Wall -Wextra -Werror /tmp/f02_safe_digest.c \
         -lcrypto -o /opt/rconfig-f02/f02_safe_digest
 
-FROM php:8.4.28-apache-bookworm
+FROM php:8.4.28-apache-trixie
 
 # Set user ID for www-data to 1000
 RUN usermod -u 1000 www-data
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpng-dev \
-    libjpeg-dev \
-    libfreetype6-dev \
-    libzip-dev \
-    libldap2-dev \
-    libgmp-dev \
-    libicu-dev \
-    zip \
-    vim \
-    redis-server \
-    unzip \
-    supervisor \
-    cron \
-    git \
-    netcat-openbsd \
-    libsnmp-dev \
-    libssl3 \
-    snmp \
-    && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install gd zip pdo_mysql pcntl snmp ldap gmp intl \
-    && pecl install redis-6.3.0 \
-    && docker-php-ext-enable redis \
-    && rm -rf /var/lib/apt/lists/*
+# The upstream PHP image includes PHPIZE_DEPS and this build needs additional
+# headers. Keep the original non-development manual packages, Core runtime
+# tools, and the actual shared-library dependencies of PHP after compilation.
+# Do not retain the toolchain or an interactive OS text editor in production.
+RUN set -eux; \
+    savedAptMark="$(apt-mark showmanual | awk '{ name = $0; sub(/:.*/, "", name); if (name !~ /-dev$/ && name !~ /^(autoconf|dpkg-dev|gcc(-[0-9]+)?|g\+\+(-[0-9]+)?|cpp(-[0-9]+)?|make|pkg-config|pkgconf|pkgconf-bin|re2c)$/) print $0 }')"; \
+    test -n "$savedAptMark"; \
+    runtimeDeps="zip unzip redis-server supervisor cron git netcat-openbsd snmp openssl libssl3t64 file"; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        $runtimeDeps libpng-dev libjpeg-dev libfreetype6-dev libzip-dev \
+        libldap-dev libgmp-dev libicu-dev libsnmp-dev; \
+    docker-php-ext-configure gd --with-freetype --with-jpeg; \
+    docker-php-ext-install gd zip pdo_mysql pcntl snmp ldap gmp intl; \
+    pecl install redis-6.3.0; \
+    docker-php-ext-enable redis; \
+    apt-mark auto '.*' > /dev/null; \
+    apt-mark manual $savedAptMark $runtimeDeps > /dev/null; \
+    find /usr/local -type f -executable -exec ldd '{}' ';' 2>/dev/null \
+        | awk '/=>/ { so = $(NF-1); if (index(so, "/usr/local/") == 1) next; gsub("^/(usr/)?", "", so); printf "*%s\n", so }' \
+        | sort -u \
+        | xargs -r dpkg-query --search \
+        | awk 'sub(":$", "", $1) { print $1 }' \
+        | sort -u \
+        | xargs -r apt-mark manual; \
+    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false; \
+    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' \
+        | awk '$1 == "ii" { name = $2; sub(/:.*/, "", name); if (name ~ /-dev$/ || name ~ /^(autoconf|dpkg-dev|gcc(-[0-9]+)?|g\+\+(-[0-9]+)?|cpp(-[0-9]+)?|make|pkg-config|pkgconf|pkgconf-bin|re2c|vim|vim-common|vim-runtime)$/) { print "Unexpected runtime package: " $2; bad = 1 } } END { exit bad ? 1 : 0 }'; \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apache2)" ge '2.4.72-1~deb13u1'; \
+    php -r 'foreach (["gd","zip","pdo_mysql","pdo_sqlite","pcntl","snmp","ldap","gmp","intl","redis","openssl"] as $name) { if (!extension_loaded($name)) { fwrite(STDERR,"Missing PHP extension: ".$name.PHP_EOL); exit(1); } }'; \
+    for tool in apache2 redis-server redis-cli supervisord cron git nc snmpwalk openssl zip unzip file; do command -v "$tool" > /dev/null; done; \
+    rm -rf /var/lib/apt/lists/* /tmp/pear
 
-RUN a2enmod rewrite
+RUN a2enmod rewrite && apache2ctl -t
 
 # Configure Apache to use Laravel's public directory
 RUN echo "DocumentRoot /var/www/html/rconfig/public" > /etc/apache2/sites-available/000-default.conf \
