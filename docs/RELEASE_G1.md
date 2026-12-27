@@ -221,3 +221,47 @@ covers direct OCI manifests and indexes with attestations, tampered descriptors,
 wrong configs/layers/platforms, ambiguous selection and the scanner config ID.
 Actual five-image scan and findings review remain mandatory; retain failed
 partial evidence and use a new destination when re-running.
+
+### RC4 vulnerability review and next candidate (#472, 2026-12-27)
+
+Five exact RC4 image inventories were collected with verified Trivy 0.77.0 and
+the corrected collector; all reports matched the frozen bundle. Raw Critical/
+High findings were app 13/611, init 13/609, SFTP 5/102, MariaDB 1/31, Redis
+0/13. Counts are package/image findings, not unique vulnerabilities or proof
+of exploitability. Development headers alone (`linux-libc-dev`) account for
+5 Critical and 354 High findings per app/initializer image; the four Apache
+packages report the same critical advisory. Removing unnecessary build tools
+and Vim from the final image (not from the web template editor) reduces
+runtime exposure without changing the backup protocols. PHP/Apache and the
+SFTP runtime move to Debian 13 Trixie; the digest helper builds on the same
+distribution. Preserve runtime libraries and all existing PHP extensions and
+application CLI utilities; require the patched Apache package and verify
+the runtime package/extension contract at image build time. Keep SFTP on
+Python 3.12 with the same hash-locked wheels. No host dependency or additional
+filesystem constraint.
+
+Official security references for triage: [Apache CVE-2026-137827](https://security-tracker.debian.org/tracker/CVE-2026-137827),
+[SQLite CVE-2025-7458](https://security-tracker.debian.org/tracker/CVE-2025-7458),
+[zlib CVE-2023-45853](https://security-tracker.debian.org/tracker/CVE-2023-45853),
+[OpenSSH CVE-2026-60002](https://security-tracker.debian.org/tracker/CVE-2026-60002),
+[libxml2 CVE-2026-6653](https://security-tracker.debian.org/tracker/CVE-2026-6653).
+Treat reported fixed versions as remediation leads rather than proof of a
+patched deployed image. OpenSSH/libxml2 residuals need exact package and
+applicability review; the MariaDB Go binary findings require identifying the
+actual binary/toolchain (refreshing the base alone may not fix it).
+Test refreshed official `mariadb:10.11.20-noble` and
+`redis:7.4.12-alpine3.22` in the same disposable production/portable suite;
+retain explicit image-tag allowlists. No data migration or host installation
+is authorized by this change.
+
+After hosted CI succeeds and the reviewed candidate is integrated, rebuild
+app and SFTP with fresh bases and no cached package-install layers
+(`--pull --no-cache`), then build the coordinator against the exact newly
+built local app (`--pull=false --no-cache`). Pull the exact reviewed DB and
+Redis tags, verify immutable IDs, and make a **new** five-image bundle.
+Keep the original RC4 bundle and evidence unchanged. Scan all five new
+immutable images with the verified collector and review all remaining
+findings and licenses, including the actual MariaDB Go binary target.
+Re-run the complete portable functional and recovery acceptance with the
+new images; a successful CI build, smaller count, or fixed-version field
+is not release approval. No finding is suppressed or waived.

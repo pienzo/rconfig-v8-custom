@@ -49,7 +49,7 @@ source ./images.env
 set +a
 bash -n tests/staging/integration/portable-managed.sh
 bash tests/staging/integration/portable-managed.sh --image-contract-only
-if RCONFIG_SFTP_IMAGE=redis:7-alpine bash tests/staging/integration/portable-managed.sh --image-contract-only; then exit 1; fi
+if RCONFIG_SFTP_IMAGE="$RCONFIG_REDIS_IMAGE" bash tests/staging/integration/portable-managed.sh --image-contract-only; then exit 1; fi
 if RCONFIG_SFTP_IMAGE="rconfig-v8-custom-offline-sftp:sha-$(printf '%064d' 0)" bash tests/staging/integration/portable-managed.sh --image-contract-only; then exit 1; fi
 test "$before" = "$(containers)"
 bash -n tests/staging/integration/portable-first-install.sh

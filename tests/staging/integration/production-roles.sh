@@ -4,8 +4,8 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${RCONFIG_APP_IMAGE:-}" = rconfig-custom-ci:production-bootstrap
-test "${RCONFIG_DB_IMAGE:-}" = mariadb:10.11
-test "${RCONFIG_REDIS_IMAGE:-}" = redis:7-alpine
+case "${RCONFIG_DB_IMAGE:-}" in mariadb:10.11|mariadb:10.11.20-noble) ;; *) exit 1 ;; esac
+case "${RCONFIG_REDIS_IMAGE:-}" in redis:7-alpine|redis:7.4.12-alpine3.22) ;; *) exit 1 ;; esac
 test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$RCONFIG_APP_IMAGE")" = "$GITHUB_SHA"
 test "$(sudo cat /etc/rconfig-v8-custom/provisioned-v1)" = production-config-v1
 test "$(docker network inspect -f '{{.Internal}} {{len .Containers}}' rconfig-v8-custom_backend)" = "true 2"

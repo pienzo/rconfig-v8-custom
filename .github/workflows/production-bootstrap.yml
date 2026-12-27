@@ -47,8 +47,8 @@ jobs:
     timeout-minutes: 5
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
-      RCONFIG_DB_IMAGE: mariadb:10.11
-      RCONFIG_REDIS_IMAGE: redis:7-alpine
+      RCONFIG_DB_IMAGE: mariadb:10.11.20-noble
+      RCONFIG_REDIS_IMAGE: redis:7.4.12-alpine3.22
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -250,8 +250,8 @@ jobs:
     timeout-minutes: 85
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
-      RCONFIG_DB_IMAGE: mariadb:10.11
-      RCONFIG_REDIS_IMAGE: redis:7-alpine
+      RCONFIG_DB_IMAGE: mariadb:10.11.20-noble
+      RCONFIG_REDIS_IMAGE: redis:7.4.12-alpine3.22
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -263,6 +263,7 @@ jobs:
           platforms: linux/amd64
           load: true
           push: false
+          pull: true
           tags: ${{ env.RCONFIG_APP_IMAGE }}
           build-args: |
             SOURCE_REVISION=${{ github.sha }}
@@ -325,6 +326,6 @@ jobs:
           set -euo pipefail
           app_id="$(docker image inspect -f '{{.Id}}' "$RCONFIG_APP_IMAGE")"
           docker buildx build --builder default --load --pull=false -f tools/f02/portable/Coordinator.Dockerfile --build-arg RCONFIG_APP_IMAGE="$RCONFIG_APP_IMAGE" --build-arg RCONFIG_APP_BASE_ID="$app_id" -t "$RCONFIG_INIT_IMAGE" tools/f02
-          docker buildx build --builder default --load --pull=false --target runtime -f tools/f02/portable/Dockerfile --build-arg SOURCE_REVISION="$GITHUB_SHA" -t "$RCONFIG_SFTP_IMAGE" tools/f02
+          docker buildx build --builder default --load --pull=true --target runtime -f tools/f02/portable/Dockerfile --build-arg SOURCE_REVISION="$GITHUB_SHA" -t "$RCONFIG_SFTP_IMAGE" tools/f02
           bash -n tests/staging/integration/portable-offline-bundle.sh
           bash tests/staging/integration/portable-offline-bundle.sh
