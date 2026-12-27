@@ -158,8 +158,15 @@ No scanner package or additional host privilege is required on a customer VM.
 The collector checks the authenticated bundle checksum fingerprint, v2 manifest,
 local immutable IDs/revision/coordinator ancestry, scanner binary hash, exclusive
 output directory and free space. It saves one local image alias at a time,
-requires exactly one matching Docker archive tag and verifies the config digest
-against its exact manifest ID before scanning. No container is started, no app
+requires exactly one matching Docker archive tag, and verifies its config digest
+against the exact immutable image ID for classic Docker. For containerd-backed
+Docker, it locates the expected target digest in the OCI export index, verifies
+each selected descriptor's size and digest through the unique Linux/amd64 image
+manifest, binds the Docker archive config to that manifest, and hashes every
+layer at the Docker archive path against the ordered OCI layer descriptors.
+Non-target platform manifests/attestations are not the scan target. Trivy archive
+ImageID is the verified config digest, not the OCI index/manifest digest; a
+conflicting reported identity is refused. No container is started, no app
 image is pulled, no Docker configuration changed and no volume is mounted.
 
 Example (release builder, paths and SHA256 values supplied by the release operator):
@@ -180,8 +187,13 @@ with JSON all-package and full-license inventory plus vulnerability findings at
 all severities. No ignore rules, unfixed-only filter or external dependency API
 lookups; an unexpected need for the Java advisory DB is a refusal to review,
 not permission to skip coverage. The exact executable hash and version, database
-metadata/hash, source revision/tree, bundle checksum fingerprint, reports and
-private diagnostic logs are retained with SHA256SUMS. The full database is not
+metadata/hash, source revision/tree, bundle checksum fingerprint, collector and
+bundle-helper SHA256, per-image ID/config digest and identity kind (plus OCI
+platform manifest digest when applicable), reports and private diagnostic logs
+are retained with SHA256SUMS. A frozen runtime bundle can be scanned with a
+subsequently reviewed release-builder-only collector without rebuilding or
+altering that bundle; retain the collector commit and its separately recorded
+hashes. The candidate source/tree remains the value from the verified bundle. The full database is not
 retained by this helper; its digest and metadata identify the scanned snapshot.
 Temporary image archives/cache are removed. A failed check writes nothing;
 an interrupted collection leaves a private incomplete directory for review
@@ -195,3 +207,17 @@ should be part of any candidate image. Review all findings and corresponding
 source/notices; no auto-fix, waiver or certification. Actual RC4 reports still
 required. See the [database options](https://trivy.dev/docs/dev/configuration/db/)
 and [JSON format](https://github.com/aquasecurity/trivy/blob/main/docs/guide/configuration/reporting.md).
+
+### RC4 containerd archive correction (2026-12-27)
+
+Independent release builder diagnosis: Docker Engine 29.10.0, overlayfs
+containerd snapshotter, exact bundle/local image checks passed. The app ID was
+an OCI index digest; its unique Linux/amd64 manifest pointed to the saved config
+SHA256 and matching RootFS diff IDs, while the separate attestation referenced a
+different config. The previous config-only assumption refused collection before
+Trivy scanned the first image. No runtime container or frozen bundle changed.
+The corrected helper does not waive identity checking. Synthetic regression
+covers direct OCI manifests and indexes with attestations, tampered descriptors,
+wrong configs/layers/platforms, ambiguous selection and the scanner config ID.
+Actual five-image scan and findings review remain mandatory; retain failed
+partial evidence and use a new destination when re-running.
