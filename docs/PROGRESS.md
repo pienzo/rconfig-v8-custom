@@ -8,6 +8,11 @@
 **Current gate:** Core 8.3.10, verified G1 locked dependency remediation (#464) and template editor fix (#468) integrated on `custom` at `e35eaa0a74249cea559322810ab6886bd0370d5a` (tree `dfd8bf2c714d56bfad37e7ab4268d6903ccc28e3`). Frozen five-image RC3 (`becffae55979752b1c199dad9e9b748ffc56c4c6`) remains the prior independent VM evidence only. #462 simplified wizard accepted; #469 prepares exact candidate image inventory and vulnerability evidence for RC4. Release gate #424 remains open for image/source/notice review, actual authorized provider acceptance, final runtime acceptance and explicit G1–G6 approval. No production deployment or release publication.
 
 
+## 2026-12-27 — Verified RC5 and final indicated infrastructure fixes (#474)
+
+- #473 corrected head `041ae25c865038aec294c99088989a82c148d11d` passed 15/15 workflow runs and 27/27 jobs (2536 PHP tests, 12 skipped; separate 5 passed). Merged `fe4d5b9523c0a058f6dbec32b13613b129047b57`, tree `6c49f33dd9db5150bb247861959431932e461ad9` verified identical on independent builder. Fresh builds and exact five-image RC5 export passed: checksum-list `de142978ee3f1368e3edb80a459bd494cfab2c4f07ffddc0f621c118202db19e`. Existing containers unchanged.
+- Exact Trivy RC5 reports verified: 32→6 Critical and 1366→364 High versus RC4 (different DB snapshot, raw entries, not distinct CVEs). All indicated Critical/High fixes are confined to DB gosu (30) plus login/passwd (2), and Redis OS packages (13); no fixed-version Critical/High entries in app/init/SFTP. Proposed focused derivative image recipes retain official server versions, entrypoints, and backup functionality, rebuild gosu at the exact upstream 1.20 source with Go 1.27.5 and retain source/notices; test patched OS minimum versions. CI, final exact scan, residual review, runtime/recovery/provider acceptance and explicit release approval outstanding. No production deploy.
+
 ## 2026-12-27 — RC4 exact image triage and runtime remediation (#472)
 
 - #471 image-collector correction passed 9/9 hosted checks and merged at `1457e3b531181b78cb715c47f6b99d36f92d148b` (tested tree `6841e35821a74a3f69655c49899bab27aee53f7f`). Trivy 0.77.0 collected all five exact RC4 reports; checksums, report identities and existing containers verified. Frozen runtime source remains `e1559b87cfabb66be7672b422c79da434d39abb5`; no runtime change during scanning.

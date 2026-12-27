@@ -47,8 +47,8 @@ jobs:
     timeout-minutes: 5
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
-      RCONFIG_DB_IMAGE: mariadb:10.11.20-noble
-      RCONFIG_REDIS_IMAGE: redis:7.4.12-alpine3.22
+      RCONFIG_DB_IMAGE: rconfig-custom-ci:production-db-hardened
+      RCONFIG_REDIS_IMAGE: rconfig-custom-ci:production-redis-hardened
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -250,8 +250,8 @@ jobs:
     timeout-minutes: 85
     env:
       RCONFIG_APP_IMAGE: rconfig-custom-ci:production-bootstrap
-      RCONFIG_DB_IMAGE: mariadb:10.11.20-noble
-      RCONFIG_REDIS_IMAGE: redis:7.4.12-alpine3.22
+      RCONFIG_DB_IMAGE: rconfig-custom-ci:production-db-hardened
+      RCONFIG_REDIS_IMAGE: rconfig-custom-ci:production-redis-hardened
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -269,6 +269,12 @@ jobs:
             SOURCE_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=production-bootstrap
           cache-to: type=gha,mode=max,scope=production-bootstrap
+      - name: Build patched infrastructure images from exact official versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx build --builder default --platform linux/amd64 --load --pull --no-cache -f docker/production/MariaDB.Dockerfile --build-arg SOURCE_REVISION="$GITHUB_SHA" -t "$RCONFIG_DB_IMAGE" docker/production
+          docker buildx build --builder default --platform linux/amd64 --load --pull --no-cache -f docker/production/Redis.Dockerfile --build-arg SOURCE_REVISION="$GITHUB_SHA" -t "$RCONFIG_REDIS_IMAGE" docker/production
       - name: Run disposable production-profile bootstrap (no app roles or ingress)
         shell: bash
         run: |

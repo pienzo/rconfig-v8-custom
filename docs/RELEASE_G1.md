@@ -265,3 +265,46 @@ findings and licenses, including the actual MariaDB Go binary target.
 Re-run the complete portable functional and recovery acceptance with the
 new images; a successful CI build, smaller count, or fixed-version field
 is not release approval. No finding is suppressed or waived.
+
+### RC5 measured findings and focused infrastructure remediation (#474)
+
+RC5 source `fe4d5b9523c0a058f6dbec32b13613b129047b57`, tree
+`6c49f33dd9db5150bb247861959431932e461ad9`, checksum-list SHA256
+`de142978ee3f1368e3edb80a459bd494cfab2c4f07ffddc0f621c118202db19e`.
+All five reports and local image identities passed. Raw Critical/High findings
+fell from 32/1366 to 6/364; the advisory DB changed between candidates.
+The targeted review found no fixed-version entries for Critical/High on
+app, init or SFTP. All indicated fixes were on DB (one Critical and 29 High
+in Go stdlib metadata of `/usr/local/bin/gosu`, two High in login/passwd)
+and Redis (13 High in BusyBox and OpenSSL packages). The Redis ID was unchanged
+from RC4. No source scanner suppression or severity recategorization.
+
+- Preserve MariaDB 10.11.20 Noble and Redis 7.4.12 Alpine 3.22 upstream runtime
+  behavior. The two new recipes are
+  `docker/production/MariaDB.Dockerfile` and `docker/production/Redis.Dockerfile`.
+  Only the MariaDB OS account utilities are upgraded; the same gosu 1.20 source
+  is rebuilt at exact Git commit `29b939aa5bd4dc588af765b8248f6e39150d2565`
+  with Go 1.27.5, original checksummed modules, CGO disabled and no toolchain in
+  the final image. The binary build metadata, original source, vendored
+  dependency sources/notice files, license files and source references are
+  retained at `/usr/share/doc/rconfig-gosu/`. This is not a claim that all
+  Go advisories were reachable, nor full third-party distribution approval.
+  Validate gosu version and actual mysql UID/GID drop; do not override the
+  official entrypoint or server version. [Upstream source](https://github.com/tianon/gosu/tree/29b939aa5bd4dc588af765b8248f6e39150d2565),
+  [Go release](https://go.dev/doc/devel/release#go1.27.5),
+  [Ubuntu USN-9867-1](https://ubuntu.com/security/notices/USN-9867-1).
+- Upgrade Redis's Alpine 3.22 OS packages from its configured signed
+  repositories; require BusyBox components >= 1.37.0-r24 and OpenSSL libraries
+  >= 3.5.10-r0, and verify Redis 7.4.12. [BusyBox](https://pkgs.alpinelinux.org/package/v3.22/main/x86_64/busybox),
+  [OpenSSL](https://pkgs.alpinelinux.org/package/v3.22/main/x86_64/libssl3).
+- Build the production CI derivatives with exact local tags and verify
+  revision/role labels before bootstrap; retain previous explicit allowlists.
+  The existing real production and portable suites and five-image exporter run
+  with the derivatives. No host dependency, port, Compose deployment or
+  storage change. New independently built bundle and five-image rescan are
+  required; retain RC5 and all evidence.
+- Remaining Debian Critical entries represent libxml2 CVE-2026-6653 and
+  OpenSSH CVE-2026-60002 (client-side; Debian stable no DSA/minor).
+  Do not import unstable distribution packages or automatically ignore the
+  findings. Record applicability review and named release-owner disposition,
+  including all remaining High and licensing/source evidence, before approval.
