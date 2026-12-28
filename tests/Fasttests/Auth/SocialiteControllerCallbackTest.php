@@ -14,6 +14,8 @@ test('saml2 callback missing saml response shows specific message', function () 
     // generic "SAML2 authentication failed" message instead. This
     // confirms the specific message now reaches the user through the
     // real route, not just through a direct call to checkErrors().
+    config(['services.saml2.metadata' => 'https://idp.example.test/metadata.xml']);
+
     $response = $this->post('/auth/callback/saml2');
 
     $response->assertRedirect('/login');
@@ -47,7 +49,10 @@ test('saml2 callback provider failure shows configured display name', function (
     // config that drives the login button text) instead of a hardcoded
     // 'SAML2' string, so a deployment with a custom display name shows
     // a matching error message.
-    config(['services.saml2.display_name' => 'Company SSO']);
+    config([
+        'services.saml2.metadata' => 'https://idp.example.test/metadata.xml',
+        'services.saml2.display_name' => 'Company SSO',
+    ]);
 
     Socialite::shouldReceive('driver->user')->andThrow(new Exception('provider unreachable'));
 
@@ -85,7 +90,10 @@ test('google callback provider php error redirects to login instead of a server 
 });
 
 test('saml2 callback provider php error redirects to login instead of a server error', function () {
-    config(['services.saml2.display_name' => 'Company SSO']);
+    config([
+        'services.saml2.metadata' => 'https://idp.example.test/metadata.xml',
+        'services.saml2.display_name' => 'Company SSO',
+    ]);
 
     Socialite::shouldReceive('driver->user')->andThrow(new TypeError('provider returned an unexpected payload'));
 

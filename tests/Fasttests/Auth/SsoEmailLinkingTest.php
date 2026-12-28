@@ -31,6 +31,11 @@ dataset('sso providers', [
  */
 function ssoCallback(string $provider, string $method, array $params): TestResponse
 {
+    // These are configured-provider callback tests with a mocked driver.
+    if ($provider === 'saml2') {
+        config(['services.saml2.metadata' => 'https://idp.example.test/metadata.xml']);
+    }
+
     $url = '/auth/callback/' . $provider;
 
     return $method === 'post'

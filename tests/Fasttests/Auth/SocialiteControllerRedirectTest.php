@@ -11,6 +11,10 @@ use Laravel\Socialite\Facades\Socialite;
  * SAML login, so it must never be fetched with verification turned off.
  */
 test('sso redirect keeps the default tls verifying http client', function (string $provider) {
+    if ($provider === 'saml2') {
+        config(['services.saml2.metadata' => 'https://idp.example.test/metadata.xml']);
+    }
+
     $driver = Mockery::mock();
     $driver->shouldNotReceive('setHttpClient');
     $driver->shouldReceive('redirect')->once()->andReturn(redirect()->away('https://idp.example.test/login'));
