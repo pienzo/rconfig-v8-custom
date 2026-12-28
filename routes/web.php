@@ -28,7 +28,7 @@ Route::get('/security/php-runtime', SecurityPhpRuntimeController::class)
 /* SOCIALITE AUTHENTICATION */
 Route::get('/auth/saml2/metadata', function () {
     return Socialite::driver('saml2')->getServiceProviderMetadata();
-})->middleware(RequireConfiguredSamlProvider::class);
+});
 Route::post('/auth/callback/{provider}', SocialiteController::class . '@callback')
     ->middleware(RequireConfiguredSamlProvider::class);
 Route::get('/auth/saml2/logout', function () {

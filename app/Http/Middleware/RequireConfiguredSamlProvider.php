@@ -12,8 +12,8 @@ class RequireConfiguredSamlProvider
     {
         $provider = $request->route('provider');
 
-        // Apply only to the generic SAML dispatch and the two static SAML
-        // routes that use this middleware. Other OAuth providers are unchanged.
+        // Apply only to the generic SAML dispatch and the static SAML logout
+        // route that uses this middleware. Other OAuth providers are unchanged.
         if ($provider === null || $provider === 'saml2') {
             $metadata = config('services.saml2.metadata');
 

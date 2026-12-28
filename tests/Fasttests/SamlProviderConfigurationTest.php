@@ -10,7 +10,6 @@ test('unconfigured saml routes refuse before invoking the provider or auth servi
     foreach ([null, '', '   '] as $metadata) {
         config(['services.saml2.metadata' => $metadata]);
 
-        $this->get('/auth/saml2/metadata')->assertNotFound();
         $this->get('/auth/saml2/logout')->assertNotFound();
         $this->get('/auth/redirect/saml2')->assertNotFound();
         $this->get('/auth/callback/saml2?SAMLResponse=synthetic')->assertNotFound();
@@ -20,16 +19,14 @@ test('unconfigured saml routes refuse before invoking the provider or auth servi
     }
 });
 
-test('configured saml metadata redirect and logout still reach the selected provider', function () {
+test('configured saml redirect and logout still reach the selected provider', function () {
     config(['services.saml2.metadata' => 'https://idp.invalid/metadata']);
 
     $provider = Mockery::mock();
-    $provider->shouldReceive('getServiceProviderMetadata')->once()->andReturn(response('synthetic metadata'));
     $provider->shouldReceive('redirect')->once()->andReturn(redirect('https://idp.invalid/login'));
     $provider->shouldReceive('logoutResponse')->once()->andReturn(response('synthetic logout'));
-    Socialite::shouldReceive('driver')->with('saml2')->times(3)->andReturn($provider);
+    Socialite::shouldReceive('driver')->with('saml2')->twice()->andReturn($provider);
 
-    $this->get('/auth/saml2/metadata')->assertOk()->assertSeeText('synthetic metadata');
     $this->get('/auth/redirect/saml2')->assertRedirect('https://idp.invalid/login');
     $this->get('/auth/saml2/logout')->assertSuccessful();
 });
@@ -54,4 +51,14 @@ test('disabled saml configuration does not block the oauth redirect', function (
     Socialite::shouldReceive('driver')->with('google')->once()->andReturn($provider);
 
     $this->get('/auth/redirect/google')->assertRedirect('https://oauth.invalid/login');
+});
+
+test('local service provider metadata remains available for initial idp configuration', function () {
+    config(['services.saml2.metadata' => null]);
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('getServiceProviderMetadata')->once()->andReturn(response('synthetic metadata'));
+    Socialite::shouldReceive('driver')->with('saml2')->once()->andReturn($provider);
+
+    $this->get('/auth/saml2/metadata')->assertOk()->assertSeeText('synthetic metadata');
 });
