@@ -4,6 +4,7 @@ use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\SecurityPhpRuntimeController;
 use App\Http\Controllers\SocialiteController;
 use App\Http\Controllers\SpaController;
+use App\Http\Middleware\RequireConfiguredSamlProvider;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 
@@ -27,13 +28,16 @@ Route::get('/security/php-runtime', SecurityPhpRuntimeController::class)
 /* SOCIALITE AUTHENTICATION */
 Route::get('/auth/saml2/metadata', function () {
     return Socialite::driver('saml2')->getServiceProviderMetadata();
-});
-Route::post('/auth/callback/{provider}', SocialiteController::class . '@callback');
+})->middleware(RequireConfiguredSamlProvider::class);
+Route::post('/auth/callback/{provider}', SocialiteController::class . '@callback')
+    ->middleware(RequireConfiguredSamlProvider::class);
 Route::get('/auth/saml2/logout', function () {
     $response = Socialite::driver('saml2')->logoutResponse();
-});
-Route::get('auth/redirect/{provider}', SocialiteController::class . '@redirect');
-Route::get('auth/callback/{provider}', SocialiteController::class . '@callback');
+})->middleware(RequireConfiguredSamlProvider::class);
+Route::get('auth/redirect/{provider}', SocialiteController::class . '@redirect')
+    ->middleware(RequireConfiguredSamlProvider::class);
+Route::get('auth/callback/{provider}', SocialiteController::class . '@callback')
+    ->middleware(RequireConfiguredSamlProvider::class);
 
 Route::group(['middleware' => 'auth'], function () {
 
