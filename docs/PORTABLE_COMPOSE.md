@@ -683,12 +683,70 @@ is read-only to each application role, and only Horizon joins the dedicated
 routed device/provider bridge. No new published port or host storage change.
 Do not start the initializer without the exact reviewed profile.
 
-This is still a local-loopback candidate, not full production onboarding.
-Profile rotation/revocation, changing backup modes after sealing notifications,
-trusted TLS, real provider acceptance and a unified first-run workflow remain
-release gates. CI checks prospective exclusion and a real worker using a
-deliberately closed loopback SMTP endpoint (uncertain delivery, never success);
-it does not assert delivery to an external provider.
+This is still a candidate, not external provider acceptance. CI checks
+prospective exclusion and a real worker using a deliberately closed loopback
+SMTP endpoint (uncertain delivery, never success); it does not assert delivery
+to an external provider.
+
+### Rotate or revoke an existing provider profile (#479)
+
+Use the same deployed project, exact images, Compose selections, storage and
+approved presence source. Keep a private 0600 copy of the exact **current**
+provider JSON and a separate 0600 replacement. Use a wizard plan with the
+same backup modes and storage but the desired remaining notification channels.
+For each remaining source (and WhatsApp, if selected), choose a **new future
+UTC floor**. This deliberately excludes events before the cutover even when
+only credentials change; it never replays old outcomes under a new recipient.
+Remove the settings and event selections for revoked channels. To revoke
+every channel, select no notification channels and use the exact JSON
+`{"version":1,"settings":{}}`. The notification overlay remains installed,
+with all automatic delivery gates closed and no notification supervisor.
+
+With an exclusive maintenance window, pause user backup schedules and
+external rules; stop concurrent UI/API/manual dispatch and other Docker
+administration. Wait for all queues (including delayed/reserved work) and
+delivery attempts to drain. The operator must review unresolved `sending`
+rows separately; maintenance never resets them or retries failed jobs.
+Keep both profiles private, and take the normal protected recovery checkpoint
+before changes. Do not retry historical notification jobs against a new
+recipient.
+
+```sh
+python3 -B docker/production/portable_notification_maintain.py --project PROJECT \
+  --plan PLAN.json --current-profile CURRENT.json --profile NEXT.json --check
+python3 -B docker/production/portable_notification_maintain.py --project PROJECT \
+  --plan PLAN.json --current-profile CURRENT.json --profile NEXT.json --apply \
+  --approval notifications-maintenance-v1
+```
+
+Include the same `--presence-source`, `--app-storage`, `--managed-storage`
+arguments where applicable. Check uses a temporary networkless seal verifier
+and prepares provider adapters in memory without sending or changing the
+persisted profile, containers, rules or data. No provider credentials are
+printed. Apply stops app and scheduler, then Horizon; checks all queues and
+the delivery ledger again in a temporary PHP process; and replaces the pair
+against the exact prior seal. A protected transaction marker and staged
+writes are synced before publication. Extra files or a mismatched seal prevent
+normal application startup. The same three original containers restart only
+after adapter and runtime preflight. Redis, DB, SFTP, coordinator, storage,
+TLS and histories are not recreated. An identical healthy repeat is a no-op.
+
+If interrupted, preserve the two private input profiles and volumes. Do not
+remove the marker, clear queues, delete containers or start roles manually.
+After verifying the same project/inputs, ensure app, scheduler and Horizon
+are cleanly stopped (the other services remain running), then repeat the same
+check/apply. The exact journal and current/replacement identities are required
+to finish an interrupted pair. If a partial stop or failed restart leaves a
+mix of running/stopped roles, first stop only those three roles gracefully
+using the same Compose overlays. If the seal is complete but the new profile
+fails runtime preflight, correct the replacement and use the now-sealed
+profile as the current input; choose fresh future floors. Retain the protected
+pre-maintenance checkpoint for exact rollback in an isolated recovery
+environment. Do not force a stale floor or replay uncertain outcomes.
+
+This path does not change backup modes or replace the separate external
+provider acceptance gate. No credential provisioning, storage formatting,
+Docker socket in the application, or additional host service is required.
 
 ## Optional existing-directory writable storage (candidate #448)
 

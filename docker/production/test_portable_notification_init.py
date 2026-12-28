@@ -51,3 +51,79 @@ class SealTests(unittest.TestCase):
         with self.assertRaises(Refused):
             derive(self.root, self.profile)
         self.assertTrue((self.dest / CONFIG).is_file())
+
+    def test_maintenance_check_rotation_repeat_and_revoke(self):
+        from portable_notification_init import maintain
+
+        derive(self.root, self.profile)
+        changed = fixture()
+        changed["settings"]["rconfig-backup-email"]["password"] = "replacement-synthetic"
+        changed["settings"]["rconfig-backup-email"]["recipient"] = "other@example.invalid"
+        new = raw(changed)
+        before = {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.dest.iterdir()}
+        self.assertEqual(maintain(self.root, self.profile, new), "READY")
+        self.assertEqual(before, {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.dest.iterdir()})
+        self.assertEqual(maintain(self.root, self.profile, new, True), "UPDATED")
+        after = {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.dest.iterdir()}
+        self.assertEqual(maintain(self.root, self.profile, new, True), "EXISTING")
+        self.assertEqual(after, {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.dest.iterdir()})
+        disabled = b'{"version":1,"settings":{}}'
+        with self.assertRaises(Refused):
+            maintain(self.root, self.profile, disabled, True)
+        self.assertEqual(maintain(self.root, new, disabled, True), "UPDATED")
+        self.assertEqual(derive(self.root, disabled), "EXISTING")
+        self.assertEqual(maintain(self.root, disabled, new, True), "UPDATED")
+        self.assertEqual(derive(self.root, new), "EXISTING")
+        self.assertEqual(self.env.read_bytes(), self.original)
+
+    def test_maintenance_interrupted_pair_resumes_only_exact_inputs(self):
+        from unittest.mock import patch
+        from portable_notification_init import maintain, atomic_write, JOURNAL
+
+        derive(self.root, self.profile)
+        changed = fixture()
+        changed["settings"]["rconfig-backup-email"]["host"] = "127.0.0.2"
+        new = raw(changed)
+
+        def fail_approval(dest, name, *args):
+            if name == APPROVAL:
+                raise OSError("synthetic interruption")
+            return atomic_write(dest, name, *args)
+
+        with patch("portable_notification_init.atomic_write", side_effect=fail_approval):
+            with self.assertRaises(OSError):
+                maintain(self.root, self.profile, new, True)
+        self.assertTrue((self.dest / JOURNAL).is_file())
+        with self.assertRaises(Refused):
+            derive(self.root, new)
+        with self.assertRaises(Refused):
+            maintain(self.root, self.profile, b'{"version":1,"settings":{}}', True)
+        self.assertEqual(maintain(self.root, self.profile, new), "RESUME")
+        self.assertEqual(maintain(self.root, self.profile, new, True), "UPDATED")
+        self.assertEqual(derive(self.root, new), "EXISTING")
+
+    def test_maintenance_stale_floor_foreign_entry_and_locked_volume(self):
+        from portable_notification_init import maintain, locked
+
+        derive(self.root, self.profile)
+        with self.assertRaises(ValueError):
+            maintain(self.root, self.profile, raw(fixture("2000-01-01 00:00:00")))
+        disabled = b'{"version":1,"settings":{}}'
+        with locked(self.dest):
+            with self.assertRaises(BlockingIOError):
+                maintain(self.root, self.profile, disabled, True)
+        (self.dest / "foreign").write_text("never delete")
+        with self.assertRaises(Refused):
+            maintain(self.root, self.profile, disabled, True)
+        self.assertEqual((self.dest / "foreign").read_text(), "never delete")
+
+    def test_selective_channel_revocation_removes_credentials(self):
+        from portable_notification_init import maintain
+
+        both = fixture()
+        both["settings"]["custom-backup-notifications"]["local_presence_events_telegram"] = "presence.present"
+        both["settings"]["rconfig-telegram"] = {"enabled": True, "bot_token": "synthetic", "chat_id": "123"}
+        derive(self.root, raw(both))
+        self.assertEqual(maintain(self.root, raw(both), self.profile, True), "UPDATED")
+        self.assertNotIn(b"bot_token", (self.dest / CONFIG).read_bytes())
+        self.assertEqual(derive(self.root, self.profile), "EXISTING")

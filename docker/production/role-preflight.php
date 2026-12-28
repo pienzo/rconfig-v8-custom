@@ -150,7 +150,19 @@ try {
     }
     if ($notifications) {
         require __DIR__ . '/notification-preflight.php';
-        productionNotificationPreflight($managed, $presence);
+        // A deliberately revoked portable profile is the sealed empty object,
+        // never a missing pair. Legacy commissioning still requires a channel.
+        if (getenv('RCONFIG_PORTABLE_CONFIG') === 'portable-v1' && productionNotificationProfile() === []) {
+            productionRequire(config('custom-backup-notifications.enabled') === false
+                && config('custom-backup-notifications.local_presence_enabled') === false
+                && config('rconfig-native-backup-notifications.enabled') === false
+                && config('rconfig-backup-email.enabled') === false
+                && config('rconfig-telegram.enabled') === false
+                && config('rconfig-whatsapp.enabled') === false
+                && ! isset(config('horizon.environments.production')['HorizonBackupNotifications']), 'revoked notification profile must remain disabled');
+        } else {
+            productionNotificationPreflight($managed, $presence);
+        }
     }
     foreach ([
         'local-backup-presence.runtime_enabled',

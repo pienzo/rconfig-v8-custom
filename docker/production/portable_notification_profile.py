@@ -36,7 +36,7 @@ def unique(pairs):
     return out
 
 
-def parse(raw, *, prospective=False, modes=None, channels=None, now=None):
+def parse(raw, *, prospective=False, modes=None, channels=None, now=None, allow_disabled=False):
     require(0 < len(raw) <= LIMIT)
     parsed = json.loads(raw, object_pairs_hook=unique)
     require(type(parsed) is dict and set(parsed) == {"version", "settings"}
@@ -57,6 +57,9 @@ def parse(raw, *, prospective=False, modes=None, channels=None, now=None):
     managed = bool(core["f02_from_utc"])
     presence = core["local_presence_enabled"]
     sources = ({"native"} if native["enabled"] else set()) | ({"managed_sftp"} if managed else set()) | ({"local_presence"} if presence else set())
+    if allow_disabled and settings == {}:
+        require(channels is None or not channels)
+        return b'{"settings":{},"version":1}\n'
     require(core["enabled"] and active and sources)
     require(bool(native["from_utc"]) == native["enabled"] and bool(core["local_presence_from_utc"]) == presence)
     require(modes is None or sources <= set(modes))
@@ -87,3 +90,12 @@ def parse(raw, *, prospective=False, modes=None, channels=None, now=None):
     out = (json.dumps(parsed, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
     require(len(out) <= LIMIT)
     return out
+
+def maintenance_replacement(raw, *, modes=None, channels=None, prospective=False):
+    content = parse(raw, modes=modes, channels=channels, prospective=prospective, allow_disabled=True)
+    settings = json.loads(content)["settings"]
+    for section in CHANNELS.values():
+        values = settings.get(section, {})
+        # No credentials or destination retained for a revoked channel.
+        require(values.get("enabled") is True or values in ({}, {"enabled": False}))
+    return content
