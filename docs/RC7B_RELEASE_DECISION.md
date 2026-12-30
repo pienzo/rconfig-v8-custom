@@ -1,6 +1,6 @@
 # RC7b — final release decision record
 
-Date: 2026-12-31. Status: **decision requested; no production deployment or binary publication approved.** Tracking: #424 and #463.
+Date: 2026-12-31. Status: **owner accepts the unchanged candidate for authorized own-environment production use; deployment-specific change approval and public binary publication remain separate.** Tracking: #424 and #463.
 
 ## Frozen candidate and evidence boundary
 
@@ -28,7 +28,7 @@ Exact normalized RC6/RC7b Critical/High findings and package identities match; t
 - [CVE-2026-60002](https://security-tracker.debian.org/tracker/CVE-2026-60002), OpenSSH SFTP packages: Debian tracker notes client-side only and Trixie minor-issue/no DSA disposition on review date. The managed ingress configuration restricts authentication and forces the subsystem; this does not remove a vulnerability in installed packages or establish all client paths unreachable.
 - Remaining High findings have no indicated available fix in the frozen reports. Individual reachability has not been established for every finding. Preserve full reports, review new vendor fixes/advisories, and do not claim blanket false positives.
 
-**Proposed owner decision (not yet granted):** accept the documented remaining exposure for this exact candidate in an authorized controlled production environment, with actual host ingress/egress managed by the operator, authenticated access, unconfigured optional providers left closed, and review within 30 days or sooner if a relevant fix or exposure change is identified. If any risk is unacceptable, stop and remediate that specific issue. This proposal is bounded, not an automatic waiver or recommendation to expose services publicly.
+**Owner decision (2026-12-31, [record](https://github.com/pienzo/rconfig-v8-custom/pull/482#issuecomment-8237893394)):** accepted the documented remaining exposure for this exact candidate in an authorized controlled production environment, with actual host ingress/egress managed by the operator, authenticated access, unconfigured optional providers left closed, and review by 2027-01-30 (within 30 days) or sooner if a relevant fix or exposure change is identified. If any risk is unacceptable, stop and remediate that specific issue. This authorization is bounded, not an automatic waiver or recommendation to expose services publicly.
 
 ## G1: distribution scope
 
@@ -36,16 +36,15 @@ Exact Redis 7.4.12 build history matches official build ARG URL and SHA256. The 
 
 For **third-party redistribution of the downloadable binary bundle**, the evidence collection does not yet establish equivalent access to exact corresponding source as applicable for each redistributed package or the completeness of bundled frontend notices. The [G1 distribution checklist](RELEASE_G1.md#distribution-evidence-still-required) remains applicable (including [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6)). Preserve exact source/notice access and confirm redistribution rights; no assumption that a mutable source link or package inventory is sufficient.
 
-Proposed distinct paths for owner choice:
-1. Authorize the exact frozen bundle for use within the authorized operator's own environment, subject to all applicable gate approvals and no transfer to third parties. This does not publish binaries or certify public redistribution. No new build required.
-2. Keep public binary publication pending focused source/notice distribution review. A source publication, if separately authorized and compliant, must be labelled source-only and not represented as a ready-to-run binary download. Public source already exists; this record does not change its license.
+Owner-approved scope and remaining distribution path:
+1. Approved: use the exact frozen bundle for use within the authorized operator's own environment, subject to all applicable gate approvals and no transfer to third parties. This does not publish binaries or certify public redistribution. No new build required.
+2. Not approved: keep public binary publication pending focused source/notice distribution review. A source publication, if separately authorized and compliant, must be labelled source-only and not represented as a ready-to-run binary download. Public source already exists; this record does not change its license.
 
-## G6 — owner decisions to record
+## G6 — recorded candidate approval and remaining deployment decisions
 
-- Explicit G1–G6 gate disposition and intended deployment/distribution scope.
-- Accept/reject the bounded residual security risks above; designate an owner and review date.
-- Confirm optional WhatsApp deferral already recorded; do not activate unvalidated identity providers.
+- Owner explicitly confirmed RC7b unchanged for scoped production use in their authorized environment, accepting the bounded residual risks above. Record review by 2027-01-30 or earlier on relevant changes. Retain all gate evidence and the exact immutable manifest; this does not authorize distribution to third parties.
+- Optional WhatsApp deferral already recorded; do not activate unvalidated identity providers.
 - Confirm authorized installation/change window and rollback plan before any production action. The verified bundle remains offline, installation uses Compose and guided commissioning; no dedicated disk, mandatory formatting, host SFTP service or additional runtime dependency.
 - Public binary release requires separate distribution clearance and explicit publication approval.
 
-Do not change runtime code or rebuild merely to publish this record. No release tag, registry push, upload, production changes, or implied approval from this documentation PR.
+Do not change runtime code or rebuild merely to publish this record. No release tag, registry push, upload or production changes from this documentation PR. The owner decision is explicitly recorded, not inferred from CI.
