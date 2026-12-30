@@ -2,13 +2,18 @@
 
 **Cross-chat handoff and full roadmap:** [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) (verified history, all phases, blockers, next steps). See [issue #23](https://github.com/pienzo/rconfig-v8-custom/issues/23) for documentation tracking.
 
-**Checkpoint:** 2026-12-30
+**Checkpoint:** 2026-12-31
 **Project:** public open-source extension of rConfig V8 Core, also usable in authorized enterprise environments; not an employer-owned private project.  
 **Master:** `rConfig_V8_Custom_Piano_Sviluppo_MASTER.md` v2.0 (project specification held in ChatGPT; not yet committed here).  
-**Current gate:** Frozen RC7b (`5afafc8f`, fingerprint `61cac466…`) independent targeted installed acceptance complete: first start, unconfigured SAML guard, synthetic all-mode commissioning and credential rotation/revocation. Retain full RC6 functional/recovery baseline separately. G1 residual applicability/source-notices review, G5 authorized actual provider acceptance, and explicit G1–G6 release approval remain open. No production deployment or publication.
+**Current gate:** Frozen RC7b (`5afafc8f`, fingerprint `61cac466…`) targeted installed acceptance, scoped SMTP/Telegram acceptance and distribution evidence collection complete. Exact RC6 full functional/recovery baseline retained separately. See [RC7b final release decision](RC7B_RELEASE_DECISION.md): G1/G3 residual-risk and distribution scope review, explicit G1–G6 owner disposition and any authorized production window remain open. No production deployment/public binary publication; no blanket repeat collaudi.
 
 
 
+
+## 2026-12-31 — RC7b distribution evidence and release decision (#463, #424)
+
+- `PORTABLE_RC7B_DISTRIBUTION_EVIDENCE=COLLECTED`: independent operator output verifies all 24 completed source/inventory/notice evidence files against local SHA256SUMS, including four OS notice archives, 165 Composer notice files, Python distribution metadata, exact project LICENSE and audited dependency locks. Redis source obtained from exact build ARG history, archive digest `324ab63d55c607639b419f547b213c62ae39ff50e09870e450a11c272567b84f` verified; original LICENSE and REDISCONTRIBUTIONS and all 20 Alpine package records collected. Prior empty archive excluded. [#463 evidence](https://github.com/pienzo/rconfig-v8-custom/issues/463#issuecomment-8237434539). No image changes or repeat functional/recovery tests.
+- GitHub compare confirms custom at `5002b086ec261cf8e002ca1814745c8bd9a549b5` differs from frozen RC7b only in docs/PROGRESS.md. [Final decision record](RC7B_RELEASE_DECISION.md) proposes bounded residual security review and separates authorized own-environment use from third-party binary redistribution. No implied clearance of exact corresponding-source or frontend notices, no waiver of G1–G6 or change to frozen source identity. Optional live WhatsApp remains deferred per owner; actual SMTP and Telegram acceptance already recorded.
 
 ## 2026-12-30 — RC7b targeted installed acceptance (#424, #480)
 
