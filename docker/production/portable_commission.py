@@ -518,7 +518,7 @@ class Stack:
                     self.refuse_foreign_binding((info.get("Options") or {}).get("device", ""))
             self.foreign_mount_guard()
 
-    def verify_storage_mounts(self, containers, managed):
+    def verify_storage_mounts(self, containers, managed, stopped=False):
         self.storage_guard()
         checks = []
         if "storage" in self.storage:
@@ -531,6 +531,8 @@ class Stack:
                        ("horizon", "/run/rconfig-f02/published", root / "published"),
                        ("sftp", "/var/lib/rconfig-f02/quarantine", root / "quarantine")]
         for role, target, source in checks:
+            if stopped and role == "horizon":
+                continue
             info = source.stat()
             actual = self.command(["docker", "exec", containers[role], "stat", "-c", "%d:%i", target],
                                   "writable storage mount identity")
@@ -555,7 +557,7 @@ class Stack:
                 demand(set(info.get("Containers") or {}) == ({horizon} if horizon else set()),
                        "unexpected native network endpoints")
 
-    def snapshot(self, config, images, hashes, managed=False):
+    def snapshot(self, config, images, hashes, managed=False, *, stopped=False):
         ids = self.command(["docker", "ps", "-aq", "--filter",
                             "label=com.docker.compose.project=" + self.project], "list project").decode().splitlines()
         demand(bool(ids), "project is not bootstrapped")
@@ -573,6 +575,9 @@ class Stack:
                    "Compose config hash differs: " + service)
             if service in ("init", "bootstrap"):
                 demand(row["State"]["Status"] == "exited" and row["State"]["ExitCode"] == 0, "bootstrap incomplete")
+            elif stopped and service in PRESENCE_ROLES:
+                demand(row["State"]["Status"] == "exited" and row["State"]["ExitCode"] == 0
+                       and not row["State"].get("OOMKilled"), "maintenance roles must be cleanly stopped")
             else:
                 demand(row["State"]["Status"] == "running" and row["State"]["Health"]["Status"] == "healthy", "project service not healthy")
                 expected_networks = {config["networks"][n]["name"] for n in config["services"][service].get("networks", {})}
@@ -604,7 +609,7 @@ class Stack:
             found[service] = row["Id"]
         demand(set(found) == expected, "incomplete project")
         if self.storage:
-            self.verify_storage_mounts(found, managed)
+            self.verify_storage_mounts(found, managed, stopped)
         return found
 
     def local_docker_root(self):

@@ -472,3 +472,86 @@ if [ "${RCONFIG_TEST_STORAGE:-named}" = bind ]; then
     echo 'PORTABLE_MANAGED_NETWORK_REAL_RECEIPT_RECREATE_AND_PROFILES=PASS'
     echo 'PORTABLE_BIND_ALL_BACKUP_MODES_AND_NOTIFICATIONS=PASS'
 fi
+
+# Targeted maintenance acceptance on the already functioning disposable stack.
+# The historical uncertain delivery must remain uncertain and unchanged.
+notified up -d --no-deps --no-recreate --wait --wait-timeout 180 scheduler
+maintenance_php() {
+    notified exec -T --user 1000:33 app php -r '
+require "vendor/autoload.php";
+Illuminate\Support\Env::disablePutenv();
+$a = require "bootstrap/app.php";
+$a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$db = Illuminate\Support\Facades\DB::class;
+$t = $db::table("custom_backup_notification_deliveries");
+switch ($argv[1]) {
+case "pending":
+    $t->insert(["source_type"=>"synthetic-maintenance", "source_id"=>1,
+        "event_type"=>"presence.present", "channel"=>"email", "destination_key"=>str_repeat("a",64),
+        "status"=>"pending", "created_at"=>now(), "updated_at"=>now()]);
+    break;
+case "remove":
+    if ($t->where("source_type","synthetic-maintenance")->where("status","pending")->delete() !== 1) exit(1);
+    break;
+case "delayed":
+    Illuminate\Support\Facades\Redis::connection("default")->zadd("queues:BackupNotifications:delayed", 4102444800, "synthetic-maintenance-delayed");
+    break;
+case "undelay":
+    if (Illuminate\Support\Facades\Redis::connection("default")->zrem("queues:BackupNotifications:delayed", "synthetic-maintenance-delayed") !== 1) exit(1);
+    break;
+case "disabled":
+    foreach (["custom-backup-notifications","rconfig-native-backup-notifications",
+        "rconfig-backup-email","rconfig-telegram","rconfig-whatsapp"] as $section) {
+        if (config($section . ".enabled") !== false) exit(1);
+    }
+    break;
+case "history":
+    if ($t->count() !== 1 || $t->sole()->status !== "uncertain") exit(1);
+    echo json_encode($db::select("CHECKSUM TABLE custom_backup_notification_deliveries")) . "\n";
+    break;
+default: exit(1);
+}' -- "$@"
+}
+maintenance_history="$(maintenance_php history)"
+maintenance_ids="$(identity)"
+python3 - "$fixture/notify.json" "$fixture/rotated.json" "$fixture/disabled.json" "$email_plan" "$fixture/disabled-plan.json" <<'PYMAINT'
+import json, os, sys
+doc = json.load(open(sys.argv[1]))
+# The far-future floor ensures the synthetic recipient is never contacted.
+doc["settings"]["custom-backup-notifications"]["local_presence_from_utc"] = "2099-01-01 00:00:00"
+doc["settings"]["rconfig-backup-email"].update(password="synthetic-rotated", recipient="rotated@example.invalid")
+plan = json.load(open(sys.argv[4]))
+plan["workload"]["notification_channels"] = []
+for path, value in ((sys.argv[2], doc), (sys.argv[3], {"version":1,"settings":{}}), (sys.argv[5], plan)):
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as stream:
+        json.dump(value, stream)
+PYMAINT
+maintenance() {
+    python3 -B docker/production/portable_notification_maintain.py --project "$project" \
+        "${storage_args[@]}" --presence-source "$presence_source" "$@"
+}
+rotate() { maintenance --plan "$email_plan" --current-profile "$fixture/notify.json" --profile "$fixture/rotated.json" "$@"; }
+maintenance_php pending
+if rotate --apply --approval notifications-maintenance-v1; then exit 1; fi
+test "$maintenance_ids" = "$(identity)"
+maintenance_php remove
+maintenance_php delayed
+if rotate --apply --approval notifications-maintenance-v1; then exit 1; fi
+test "$maintenance_ids" = "$(identity)"
+maintenance_php undelay
+rotate --check | grep -Fx 'PORTABLE_NOTIFICATION_MAINTENANCE_CHECK=PASS (no persistent changes)'
+test "$maintenance_ids" = "$(identity)"
+rotate --apply --approval notifications-maintenance-v1 | grep -Fx 'PORTABLE_NOTIFICATION_MAINTENANCE_APPLY=PASS (no rule or device activation)'
+test "$maintenance_history" = "$(maintenance_php history)"
+test "$maintenance_ids" = "$(identity)"
+rotate --apply --approval notifications-maintenance-v1 | grep -Fx 'PORTABLE_NOTIFICATION_MAINTENANCE=EXISTING (no changes)'
+if maintenance --plan "$fixture/disabled-plan.json" --current-profile "$fixture/notify.json" --profile "$fixture/disabled.json" --apply --approval notifications-maintenance-v1; then exit 1; fi
+maintenance --plan "$fixture/disabled-plan.json" --current-profile "$fixture/rotated.json" --profile "$fixture/disabled.json" --apply --approval notifications-maintenance-v1 |
+    grep -Fx 'PORTABLE_NOTIFICATION_MAINTENANCE_APPLY=PASS (no rule or device activation)'
+maintenance_php disabled
+test "$maintenance_history" = "$(maintenance_php history)"
+test "$maintenance_ids" = "$(identity)"
+test "$history" = "$(receipt_ledger notified)"
+test "$source_state" = "$(stat -c '%u:%g:%a:%d:%i' "$presence_source" "$presence_source/positive/backup_ci.cfg"; sha256sum "$presence_source/positive/backup_ci.cfg")"
+printf 'pwd\nbye\n' | client
+echo 'PORTABLE_NOTIFICATION_MAINTENANCE_ROTATE_REVOKE_HISTORY=PASS'

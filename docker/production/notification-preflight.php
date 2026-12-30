@@ -15,7 +15,7 @@ function productionNotificationFloor(mixed $value): bool
     return $date !== false && $date->format('Y-m-d H:i:s') === $value;
 }
 
-function productionNotificationPreflight(bool $managed, bool $presence): void
+function productionNotificationPreflight(bool $managed, bool $presence, bool $checkSupervisor = true): void
 {
     $native = config('rconfig-native-backup-notifications.enabled');
     $presenceOn = config('custom-backup-notifications.local_presence_enabled');
@@ -62,5 +62,5 @@ function productionNotificationPreflight(bool $managed, bool $presence): void
             app(WhatsAppCloudTemplateTransport::class)->prepareAutomatic($event, $parameters);
         }
     }
-    productionRequire(isset(config('horizon.environments.production')['HorizonBackupNotifications']), 'notification queue supervisor required');
+    productionRequire(! $checkSupervisor || isset(config('horizon.environments.production')['HorizonBackupNotifications']), 'notification queue supervisor required');
 }
